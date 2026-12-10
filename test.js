@@ -1,0 +1,129 @@
+// Testes locais do agente — sem chamar a Meta, sem número real.
+// Sobe o servidor em modo dry-run (sem WHATSAPP_TOKEN) e simula o webhook.
+const fs = require('fs');
+const path = require('path');
+// Definir o token ANTES de carregar o servidor (ele lê as envs no load).
+process.env.WHATSAPP_VERIFY_TOKEN = 'test-token';
+const { server } = require('./server');
+const store = require('./store');
+
+const PORT = 3456;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+let passed = 0;
+let failed = 0;
+function check(name, ok, detail = '') {
+  if (ok) { passed++; console.log(`  PASS  ${name}`); }
+  else { failed++; console.log(`  FALHA ${name} ${detail}`); }
+}
+
+// Simula uma mensagem de WhatsApp chegando pelo webhook da Meta.
+async function sendMsg(from, text) {
+  const res = await fetch(`${BASE}/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entry: [{ changes: [{ value: { messages: [{ from, type: 'text', text: { body: text } }] } }] }] }),
+  });
+  if (res.status !== 200) throw new Error(`webhook retornou ${res.status}`);
+  await new Promise((r) => setTimeout(r, 100)); // dá tempo do processamento
+  const outbox = store.load('outbox.json', []);
+  return outbox[outbox.length - 1]?.body || '';
+}
+
+async function run() {
+  // Limpa os dados de testes anteriores.
+  for (const f of ['sessions.json', 'bookings.json', 'club-leads.json', 'outbox.json']) {
+    try { fs.unlinkSync(path.join(store.DATA_DIR, f)); } catch (_) {}
+  }
+
+  await new Promise((resolve) => server.listen(PORT, resolve));
+  console.log('Testes do agente Sr. Justini (dry-run):\n');
+
+  // 1. Saúde
+  const health = await (await fetch(`${BASE}/`)).json();
+  check('GET / responde ok', health.ok === true);
+
+  // 2. Verificação do webhook — token certo
+  const okVerify = await fetch(`${BASE}/webhook?hub.mode=subscribe&hub.verify_token=test-token&hub.challenge=DESAFIO123`);
+  check('webhook: token certo devolve o challenge', okVerify.status === 200 && (await okVerify.text()) === 'DESAFIO123');
+
+  // 3. Verificação do webhook — token errado
+  const badVerify = await fetch(`${BASE}/webhook?hub.mode=subscribe&hub.verify_token=errado&hub.challenge=X`);
+  check('webhook: token errado devolve 403', badVerify.status === 403);
+
+  // 4. Preços
+  const r1 = await sendMsg('5583999990001', 'Quanto custa o corte?');
+  check('preço do corte = R$ 60', r1.includes('R$ 60'), `resposta: ${r1}`);
+  const r2 = await sendMsg('5583999990001', 'Qual o valor do combo?');
+  check('preço do combo = R$ 95', r2.includes('R$ 95'), `resposta: ${r2}`);
+
+  // 5. Café
+  const r3 = await sendMsg('5583999990001', 'Quanto é o café coado?');
+  check('café coado = R$ 16', r3.includes('R$ 16'), `resposta: ${r3}`);
+  const r4 = await sendMsg('5583999990001', 'Vocês têm cappuccino de buteco?');
+  check('cappuccino de buteco = R$ 10', r4.includes('R$ 10'), `resposta: ${r4}`);
+
+  // 6. Fluxo de agendamento (vários turnos)
+  const b1 = await sendMsg('5583999990002', 'Quero agendar');
+  check('agendar: pede o serviço', /qual servi/i.test(b1));
+  const b2 = await sendMsg('5583999990002', 'corte');
+  check('agendar: pede o dia', /dia/i.test(b2));
+  const b3 = await sendMsg('5583999990002', 'amanhã');
+  check('agendar: pede o horário', /hor[aá]rio/i.test(b3));
+  const b4 = await sendMsg('5583999990002', '10h');
+  check('agendar: pede o nome', /nome/i.test(b4));
+  const b5 = await sendMsg('5583999990002', 'João');
+  check('agendar: confirma e avisa que Rodrigo confirma', /João/.test(b5) && /Rodrigo vai confirmar/i.test(b5), `resposta: ${b5}`);
+  const bookings = store.load('bookings.json', []);
+  check('agendamento registrado em bookings.json', bookings.length === 1 && bookings[0].service === 'Corte' && bookings[0].day === 'amanhã' && bookings[0].time === '10:00');
+
+  // 7. Agendamento direto numa só mensagem
+  await sendMsg('5583999990003', 'Quero marcar barba sexta às 14:30');
+  const b6 = await sendMsg('5583999990003', 'Maria');
+  check('agendamento direto: registra barba/sexta/14:30', store.load('bookings.json', []).length === 2 && /Maria/.test(b6));
+
+  // 8. Club: valores
+  const c1 = await sendMsg('5583999990004', 'Quanto é o plano do Club?');
+  check('Club: mostra R$ 145 e R$ 189', c1.includes('R$ 145') && c1.includes('R$ 189'), `resposta: ${c1}`);
+  check('Club: mostra R$ 90 e R$ 120', c1.includes('R$ 90') && c1.includes('R$ 120'));
+  check('Club: mostra regra dos 4 créditos', c1.includes('4 créditos'));
+
+  // 9. Fluxo de assinatura do Club
+  const c2 = await sendMsg('5583999990004', 'Quero assinar');
+  check('assinar: pede o plano', /qual plano/i.test(c2));
+  const c3 = await sendMsg('5583999990004', 'o de 189');
+  check('assinar: pede o nome', /nome/i.test(c3));
+  const c4 = await sendMsg('5583999990004', 'Carlos');
+  check('assinar: confirma e diz que Rodrigo manda o link', /Carlos/.test(c4) && /Rodrigo vai te mandar o link/i.test(c4), `resposta: ${c4}`);
+  const leads = store.load('club-leads.json', []);
+  check('lead do Club registrado', leads.length === 1 && leads[0].plan.includes('Livre') && leads[0].planPrice === 189);
+
+  // 10. Agente NUNCA manda link de pagamento sozinho
+  const outbox = store.load('outbox.json', []);
+  const hasLink = outbox.some((m) => /https?:\/\//.test(m.body) || /asaas/i.test(m.body));
+  check('nenhuma resposta contém link de pagamento', !hasLink);
+  const p1 = await sendMsg('5583999990005', 'Me manda o link de pagamento');
+  check('pedido de link: responde que o Rodrigo manda', /Rodrigo/i.test(p1));
+
+  // 11. Cancelamento vai para o Rodrigo
+  const p2 = await sendMsg('5583999990005', 'Quero cancelar meu horário');
+  check('cancelar: encaminha para o Rodrigo', /Rodrigo/i.test(p2));
+
+  // 12. Pergunta fora do escopo → fallback honesto
+  const p3 = await sendMsg('5583999990005', 'Vocês vendem moto?');
+  check('fora do escopo: fallback sem inventar', /Rodrigo resolve pessoalmente/i.test(p3));
+
+  // 13. Não afirma ser humano
+  const allReplies = outbox.map((m) => m.body).join('\n');
+  check('nenhuma resposta afirma ser humano', !/sou (um )?humano|eu sou o rodrigo/i.test(allReplies));
+
+  // 14. Endpoint de resumo para o Rodrigo
+  const summary = await (await fetch(`${BASE}/bookings`)).json();
+  check('GET /bookings lista agendamentos e leads', summary.agendamentos.length === 2 && summary.club_leads.length === 1);
+
+  console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
+  server.close();
+  process.exit(failed ? 1 : 0);
+}
+
+run().catch((e) => { console.error(e); server.close(); process.exit(1); });

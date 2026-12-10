@@ -1,0 +1,1 @@
+{"description":"Agente de IA (v1: atendimento + agendamento) para o WhatsApp da Barbearia Sr. Justini, usando a API oficial do WhatsApp Business (Cloud API) da Meta.","engines":{"node":">=18"},"license":"UNLICENSED","main":"server.js","name":"whatsapp-agent-sr-justini","private":true,"scripts":{"start":"node server.js","test":"node test.js"},"type":"commonjs","version":"1.0.0"}
