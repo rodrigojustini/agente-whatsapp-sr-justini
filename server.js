@@ -19,10 +19,13 @@ const WHATSAPP_TOKEN = cleanEnv(process.env.WHATSAPP_TOKEN);
 const PHONE_NUMBER_ID = cleanEnv(process.env.PHONE_NUMBER_ID);
 const GRAPH_VERSION = cleanEnv(process.env.GRAPH_VERSION) || 'v21.0';
 
-function readBody(req) {
+function readBody(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', (chunk) => (data += chunk));
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > maxBytes) { reject(new Error('corpo grande demais')); req.destroy(); }
+    });
     req.on('end', () => {
       if (!data) return resolve({});
       try {
@@ -86,7 +89,14 @@ async function transcribeAudio(mediaId) {
   }
 }
 
-async function sendWhatsApp(to, body) {
+// Registra no painel de conversas (Supabase) sem travar o envio.
+function recordOut(to, sender, msgType, body, waMessageId) {
+  agenda.recordAgentMessage({
+    whatsapp: to, direction: 'out', sender, msgType, body, waMessageId,
+  }).catch(() => {});
+}
+
+async function sendWhatsApp(to, body, sender = 'agente') {
   // Modo dry-run (sem credenciais): registra a saída para inspeção/teste.
   if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
     store.append('outbox.json', { to, body, at: new Date().toISOString(), mode: 'dry-run' });
@@ -100,7 +110,65 @@ async function sendWhatsApp(to, body) {
   });
   const data = await res.json();
   if (!res.ok) console.error('[meta] erro ao enviar (status ' + res.status + '):', JSON.stringify(data).slice(0, 600));
+  else recordOut(to, sender, 'text', body, data.messages?.[0]?.id);
   return data;
+}
+
+// Áudio do Rodrigo pelo painel: sobe a mídia pra Meta e envia como
+// mensagem de voz. O painel converte pra MP3 (formato que a Meta
+// aceita; webm do Chrome ela recusa).
+async function sendWhatsAppAudio(to, audioBuffer, mimeType = 'audio/mpeg') {
+  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
+    store.append('outbox.json', { to, body: '[áudio]', at: new Date().toISOString(), mode: 'dry-run' });
+    return { dryRun: true };
+  }
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', mimeType);
+  form.append('file', new Blob([audioBuffer], { type: mimeType }), 'audio.mp3');
+  const up = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` },
+    body: form,
+  });
+  const upData = await up.json().catch(() => ({}));
+  if (!up.ok || !upData.id) {
+    console.error('[meta] erro ao subir áudio:', up.status, JSON.stringify(upData).slice(0, 400));
+    return { error: upData.error || { message: 'upload de mídia falhou' } };
+  }
+  const res = await fetchWithRetry(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${WHATSAPP_TOKEN}` },
+    body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'audio', audio: { id: upData.id } }),
+  });
+  const data = await res.json();
+  if (!res.ok) console.error('[meta] erro ao enviar áudio:', res.status, JSON.stringify(data).slice(0, 400));
+  else recordOut(to, 'rodrigo', 'audio', '[áudio enviado pelo Rodrigo]', data.messages?.[0]?.id);
+  return data;
+}
+
+const PANEL_ORIGINS = [
+  'https://barbeariasrjustini.com.br',
+  'https://www.barbeariasrjustini.com.br',
+  'http://localhost:8000',
+  'http://127.0.0.1:8000',
+];
+function panelCors(req, res) {
+  const origin = req.headers.origin || '';
+  if (PANEL_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  }
+}
+
+function metaErrorText(data) {
+  const err = data?.error || {};
+  if (err.code === 131047 || /24 hours|re-engagement/i.test(err.message || '')) {
+    return 'Passou de 24h da última mensagem do cliente: a Meta só deixa mandar modelo aprovado. Espera ele chamar de novo.';
+  }
+  if (err.code === 131030) return 'Número fora da lista de teste da Meta (modo teste).';
+  return err.message || 'a Meta recusou o envio';
 }
 
 const server = http.createServer(async (req, res) => {
@@ -180,6 +248,54 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Painel do Rodrigo: enviar texto/áudio pessoalmente pro cliente.
+  // Autenticação: access_token do Supabase Auth de um perfil DONO
+  // (conferido no banco via my_profile). Barbeiro não envia.
+  if (url.pathname === '/panel/send' && req.method === 'OPTIONS') {
+    panelCors(req, res);
+    res.writeHead(204);
+    return res.end();
+  }
+  if (req.method === 'POST' && url.pathname === '/panel/send') {
+    panelCors(req, res);
+    const json = (status, obj) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(obj));
+    };
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!(await agenda.verifyOwnerToken(token))) {
+      return json(401, { ok: false, error: 'login do dono necessário' });
+    }
+    let payload;
+    try {
+      payload = await readBody(req, 8 * 1024 * 1024);
+    } catch (_) {
+      return json(400, { ok: false, error: 'json inválido ou grande demais' });
+    }
+    const to = String(payload.to || '').replace(/\D/g, '');
+    if (!to) return json(400, { ok: false, error: 'faltou o número do cliente' });
+    try {
+      if (payload.type === 'audio') {
+        if (!payload.audio_base64) return json(400, { ok: false, error: 'faltou o áudio' });
+        const buf = Buffer.from(payload.audio_base64, 'base64');
+        if (!buf.length || buf.length > 5 * 1024 * 1024) {
+          return json(400, { ok: false, error: 'áudio vazio ou grande demais (máx. 5 MB)' });
+        }
+        const data = await sendWhatsAppAudio(to, buf, payload.mime || 'audio/mpeg');
+        if (data.error) return json(502, { ok: false, error: metaErrorText(data) });
+        return json(200, { ok: true });
+      }
+      const body = String(payload.body || '').trim();
+      if (!body) return json(400, { ok: false, error: 'mensagem vazia' });
+      const data = await sendWhatsApp(to, body.slice(0, 4000), 'rodrigo');
+      if (data.error) return json(502, { ok: false, error: metaErrorText(data) });
+      return json(200, { ok: true });
+    } catch (e) {
+      console.error('[painel] erro ao enviar:', e);
+      return json(500, { ok: false, error: 'falha ao enviar, tenta de novo' });
+    }
+  }
+
   // Verificação do webhook (Meta chama isso ao configurar o webhook).
   if (req.method === 'GET' && url.pathname === '/webhook') {
     const mode = url.searchParams.get('hub.mode');
@@ -210,20 +326,47 @@ const server = http.createServer(async (req, res) => {
       for (const entry of payload.entry || []) {
         for (const change of entry.changes || []) {
           const value = change.value || {};
+          const contactName = value.contacts?.[0]?.profile?.name || null;
           for (const msg of value.messages || []) {
             const from = msg.from;
             let text = null;
+            let msgType = 'text';
             if (msg.type === 'text' && msg.text?.body) {
               text = msg.text.body;
             } else if (msg.type === 'audio' && msg.audio?.id) {
               // Mensagem de voz: transcreve e trata como texto.
+              msgType = 'audio';
               text = await transcribeAudio(msg.audio.id);
               if (!text) {
-                await sendWhatsApp(from, 'Recebi seu áudio, mas não consegui ouvir por aqui. Pode me mandar por escrito? Assim eu te ajudo na hora.');
+                await agenda.recordAgentMessage({
+                  whatsapp: from, contactName, direction: 'in', sender: 'cliente',
+                  msgType: 'audio', body: '[áudio não transcrito]', waMessageId: msg.id,
+                }).catch(() => null);
+                if (!(await agenda.conversationPaused(from))) {
+                  await sendWhatsApp(from, 'Recebi seu áudio, mas não consegui ouvir por aqui. Pode me mandar por escrito? Assim eu te ajudo na hora.');
+                }
                 continue;
               }
               console.log(`[audio] ${from}: "${text}"`);
             } else {
+              // Foto/documento/etc.: registra no painel pro Rodrigo ver
+              // que chegou algo, mas o agente não responde esse tipo.
+              await agenda.recordAgentMessage({
+                whatsapp: from, contactName, direction: 'in', sender: 'cliente',
+                msgType: 'other', body: `[${msg.type || 'mensagem'} recebida]`,
+                waMessageId: msg.id,
+              }).catch(() => null);
+              continue;
+            }
+            // Grava no painel e confere a pausa: se o Rodrigo assumiu
+            // a conversa, o agente fica quieto (só registra).
+            const paused = await agenda.recordAgentMessage({
+              whatsapp: from, contactName, direction: 'in', sender: 'cliente',
+              msgType, body: msgType === 'audio' ? `[áudio] ${text}` : text,
+              waMessageId: msg.id,
+            }).catch(() => null);
+            if (paused === true) {
+              console.log(`[painel] agente pausado em ${from}; só registrei`);
               continue;
             }
             try {

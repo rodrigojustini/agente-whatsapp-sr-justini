@@ -160,3 +160,8 @@ store.js         arquivos JSON locais (sessões, agendamentos, leads, outbox)
 test.js          testes automatizados (dry-run, sem Meta)
 data/            gerado em execução (não versionar)
 ```
+
+## Painel de conversas (2026-12-28)
+- Env nova no Render: `AGENT_PANEL_SECRET` (segredo gerado; no Supabase fica só o hash em `agent_config`). Sem ela, o agente responde normal mas não grava conversas nem respeita pausa.
+- Tabelas `agent_conversations`/`agent_messages` no Supabase justini-controle (RLS só do dono; SQL em `sql/supabase-painel-conversas-agente.sql` do repo da barbearia).
+- Painel: aba "Conversas" na Área da barbearia (só dono). Rodrigo responde texto/áudio (MP3 convertido no navegador) via `POST /panel/send` (autenticação = access_token Supabase de perfil dono) e pausa/reativa o agente por conversa.

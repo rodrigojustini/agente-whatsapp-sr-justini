@@ -171,3 +171,74 @@ async function getAppointmentStatus(id, customerWhatsapp) {
 }
 
 module.exports = { createAppointment, getAppointmentStatus, resolveDate, formatDateBR, agendaRealEnabled };
+
+// ---------- Painel de conversas ----------
+// O agente grava cada mensagem no Supabase (painel do Rodrigo) via RPC
+// com segredo próprio (env AGENT_PANEL_SECRET no Render; no banco só o
+// hash). Sem a env, gravação/pausa ficam desligadas e o agente segue
+// respondendo normal — painel nunca derruba o atendimento.
+const PANEL_SECRET = (process.env.AGENT_PANEL_SECRET || '').trim();
+
+async function recordAgentMessage({ whatsapp, contactName, direction, sender, msgType, body, waMessageId }) {
+  if (!PANEL_SECRET) return null;
+  try {
+    const res = await rpc('agent_record_message', {
+      p_secret: PANEL_SECRET,
+      p_whatsapp: whatsapp,
+      p_contact_name: contactName || null,
+      p_direction: direction,
+      p_sender: sender,
+      p_msg_type: msgType || 'text',
+      p_body: body || null,
+      p_wa_message_id: waMessageId || null,
+    });
+    if (!res.ok) {
+      console.error('[painel] erro ao gravar:', res.status, JSON.stringify(res.data).slice(0, 200));
+      return null;
+    }
+    return res.data === true; // agent_paused
+  } catch (e) {
+    console.error('[painel] erro ao gravar:', e.message);
+    return null;
+  }
+}
+
+// Confere se o Rodrigo pausou o agente nesta conversa (ele assumiu).
+async function conversationPaused(whatsapp) {
+  if (!PANEL_SECRET) return false;
+  try {
+    const res = await rpc('agent_conversation_paused', {
+      p_secret: PANEL_SECRET, p_whatsapp: whatsapp,
+    });
+    return res.ok && res.data === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// Valida o login do painel: token do Supabase Auth + perfil dono.
+// O painel manda o access_token da sessão; barbeiro não passa.
+async function verifyOwnerToken(accessToken) {
+  if (!accessToken) return false;
+  try {
+    const res = await httpsJson(`${SUPABASE_URL}/rest/v1/rpc/my_profile`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Array.isArray(data) && data.length > 0 && data[0].is_owner === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+module.exports.recordAgentMessage = recordAgentMessage;
+module.exports.conversationPaused = conversationPaused;
+module.exports.verifyOwnerToken = verifyOwnerToken;
+module.exports.panelEnabled = () => Boolean(PANEL_SECRET);

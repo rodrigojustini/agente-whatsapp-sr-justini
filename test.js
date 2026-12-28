@@ -183,6 +183,27 @@ async function run() {
   const noRetry = await fetchWithRetry('https://exemplo.invalid', {}, { fetchImpl: authFail });
   check('fetchWithRetry não repete erro 4xx', noRetry.status === 401 && tries4xx === 1);
 
+  // 22. Painel: sem login do dono, não envia nada
+  const panelNoAuth = await fetch(`${BASE}/panel/send`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to: '5583999990001', type: 'text', body: 'oi' }),
+  });
+  check('painel sem login = 401', panelNoAuth.status === 401, `status ${panelNoAuth.status}`);
+  const panelBadToken = await fetch(`${BASE}/panel/send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-falso' },
+    body: JSON.stringify({ to: '5583999990001', type: 'text', body: 'oi' }),
+  });
+  check('painel token falso = 401', panelBadToken.status === 401, `status ${panelBadToken.status}`);
+  const panelCors = await fetch(`${BASE}/panel/send`, {
+    method: 'OPTIONS', headers: { Origin: 'https://barbeariasrjustini.com.br' },
+  });
+  check('painel CORS libera o site', panelCors.headers.get('access-control-allow-origin') === 'https://barbeariasrjustini.com.br');
+  const panelCorsBad = await fetch(`${BASE}/panel/send`, {
+    method: 'OPTIONS', headers: { Origin: 'https://site-malicioso.example' },
+  });
+  check('painel CORS bloqueia origem estranha', !panelCorsBad.headers.get('access-control-allow-origin'));
+
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();
   process.exit(failed ? 1 : 0);
