@@ -32,7 +32,7 @@ async function sendMsg(from, text) {
 
 async function run() {
   // Limpa os dados de testes anteriores.
-  for (const f of ['sessions.json', 'bookings.json', 'club-leads.json', 'outbox.json']) {
+  for (const f of ['sessions.json', 'bookings.json', 'club-leads.json', 'outbox.json', 'clients.json']) {
     try { fs.unlinkSync(path.join(store.DATA_DIR, f)); } catch (_) {}
   }
 
@@ -84,23 +84,23 @@ async function run() {
 
   // 8. Club: valores
   const c1 = await sendMsg('5583999990004', 'Quanto é o plano do Club?');
-  check('Club: mostra R$ 145 e R$ 189', c1.includes('R$ 145') && c1.includes('R$ 189'), `resposta: ${c1}`);
-  check('Club: mostra R$ 90 e R$ 120', c1.includes('R$ 90') && c1.includes('R$ 120'));
+  check('Club: mostra R$ 165 e R$ 209', c1.includes('R$ 165') && c1.includes('R$ 209'), `resposta: ${c1}`);
+  check('Club: mostra R$ 110 e R$ 140', c1.includes('R$ 110') && c1.includes('R$ 140'));
   check('Club: mostra regra dos 4 créditos', c1.includes('4 créditos'));
 
   // 9. Fluxo de assinatura do Club
   const c2 = await sendMsg('5583999990004', 'Quero assinar');
   check('assinar: pede o plano', /qual plano/i.test(c2));
-  const c3 = await sendMsg('5583999990004', 'o de 189');
+  const c3 = await sendMsg('5583999990004', 'o de 209');
   check('assinar: pede o nome', /nome/i.test(c3));
   const c4 = await sendMsg('5583999990004', 'Carlos');
   check('assinar: confirma e diz que Rodrigo manda o link', /Carlos/.test(c4) && /Rodrigo vai te mandar o link/i.test(c4), `resposta: ${c4}`);
   const leads = store.load('club-leads.json', []);
-  check('lead do Club registrado', leads.length === 1 && leads[0].plan.includes('Livre') && leads[0].planPrice === 189);
+  check('lead do Club registrado', leads.length === 1 && leads[0].plan.includes('Livre') && leads[0].planPrice === 209);
 
   // 10. Agente NUNCA manda link de pagamento sozinho
   const outbox = store.load('outbox.json', []);
-  const hasLink = outbox.some((m) => /https?:\/\//.test(m.body) || /asaas/i.test(m.body));
+  const hasLink = outbox.some((m) => /asaas/i.test(m.body) || /link de pagamento é|pague aqui|checkout/i.test(m.body));
   check('nenhuma resposta contém link de pagamento', !hasLink);
   const p1 = await sendMsg('5583999990005', 'Me manda o link de pagamento');
   check('pedido de link: responde que o Rodrigo manda', /Rodrigo/i.test(p1));
@@ -120,6 +120,20 @@ async function run() {
   // 14. Endpoint de resumo para o Rodrigo
   const summary = await (await fetch(`${BASE}/bookings`)).json();
   check('GET /bookings lista agendamentos e leads', summary.agendamentos.length === 2 && summary.club_leads.length === 1);
+
+  // 15. Localização com endereço + mapa
+  const loc = await sendMsg('5583999990006', 'Onde vocês ficam?');
+  check('localização: endereço e mapa', /Carolino Cardoso, 248/.test(loc) && /maps\.app\.goo\.gl/.test(loc), `resposta: ${loc}`);
+
+  // 16. Horários reais
+  const hrs = await sendMsg('5583999990006', 'Que horas vocês abrem?');
+  check('horários: terça a sexta 9h-18h, sábado 8h-16h', /Terça a sexta/.test(hrs) && /Sábado/.test(hrs), `resposta: ${hrs}`);
+
+  // 17. Memória por cliente: João (0002) volta e é chamado pelo nome
+  const back = await sendMsg('5583999990002', 'Oi');
+  check('cliente conhecido: cumprimenta pelo nome', /João/.test(back), `resposta: ${back}`);
+  const again = await sendMsg('5583999990002', 'Quero agendar de novo');
+  check('cliente conhecido: sugere o serviço de sempre', /corte/i.test(again), `resposta: ${again}`);
 
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();

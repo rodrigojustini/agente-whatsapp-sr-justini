@@ -1,6 +1,13 @@
 // Cérebro do agente: intenções por regras (funciona SEM nenhuma chave de IA)
 // + hook opcional de LLM (só ativa se OPENAI_API_KEY estiver configurada).
 // Todo o conteúdo vem de knowledge.json — nada de preço ou horário inventado.
+//
+// Tom humanizado (pedido do Rodrigo, 2026-12-28): respostas curtas, como
+// conversa de WhatsApp de verdade, variando a frase pra não parecer robô
+// repetindo o mesmo texto. O agente aprende com cada conversa no sentido
+// prático: guarda nome, serviço preferido e histórico de cada cliente
+// (data/clients.json) e usa isso pra cumprimentar pelo nome e sugerir
+// o de sempre. Não é treino de modelo — é memória por cliente.
 const knowledge = require('./knowledge.json');
 const store = require('./store');
 
@@ -12,6 +19,17 @@ const norm = (s) =>
 
 const money = (v) => `R$ ${v}`;
 
+// Varia a frase a cada resposta pra conversa não soar decorada.
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+// Saudação conforme a hora (fuso de Cabedelo, America/Fortaleza = UTC-3).
+function timeGreeting() {
+  const h = new Date(Date.now() - 3 * 60 * 60 * 1000).getUTCHours();
+  if (h >= 5 && h < 12) return 'Bom dia';
+  if (h >= 12 && h < 18) return 'Boa tarde';
+  return 'Boa noite';
+}
+
 function servicesText() {
   return knowledge.services.map((s) => `• ${s.label}: ${money(s.price)}`).join('\n');
 }
@@ -22,7 +40,27 @@ function coffeeText() {
 
 function clubText() {
   const lines = knowledge.club.plans.map((p) => `• ${p.name}: ${money(p.price)}/mês`).join('\n');
-  return `Club Justini:\n${lines}\n\n${knowledge.club.terms}`;
+  return `Club Justini (${knowledge.club.batch}):\n${lines}\n\n${knowledge.club.terms}`;
+}
+
+// ---------- memória por cliente (aprende com cada conversa) ----------
+function getClient(sender) {
+  const clients = store.load('clients.json', {});
+  return clients[sender] || null;
+}
+function saveClient(sender, patch) {
+  const clients = store.load('clients.json', {});
+  const now = new Date().toISOString();
+  clients[sender] = {
+    ...(clients[sender] || { firstSeen: now, conversations: 0 }),
+    ...patch,
+    lastSeen: now,
+  };
+  store.save('clients.json', clients);
+  return clients[sender];
+}
+function firstName(full) {
+  return (full || '').trim().split(/\s+/)[0] || '';
 }
 
 // ---------- extração ----------
@@ -67,7 +105,7 @@ function extractTime(text) {
 
 function extractClubPlan(text) {
   const t = norm(text);
-  const byPrice = { 145: 'cabelo-barba-terca-quarta', 189: 'cabelo-barba-livre', 90: 'so-corte-barba-terca-quarta', 120: 'so-corte-barba-livre' };
+  const byPrice = { 165: 'cabelo-barba-terca-quarta', 209: 'cabelo-barba-livre', 110: 'so-corte-barba-terca-quarta', 140: 'so-corte-barba-livre' };
   for (const [price, id] of Object.entries(byPrice)) {
     if (t.includes(price)) return knowledge.club.plans.find((p) => p.id === id);
   }
@@ -87,15 +125,15 @@ function extractClubPlan(text) {
 // ---------- intenções ----------
 function detectIntent(text) {
   const t = norm(text);
-  if (/\b(oi|ola|bom dia|boa tarde|boa noite|eai|e ai)\b/.test(t)) return 'greeting';
+  if (/\b(oi|ola|bom dia|boa tarde|boa noite|eai|e ai|opa|salve)\b/.test(t)) return 'greeting';
   if (t.includes('cancelar') || t.includes('desmarcar') || t.includes('remarcar')) return 'cancel';
   if (t.includes('link') || t.includes('pagamento') || t.includes('pagar') || t.includes('pix') || t.includes('cartao')) return 'payment';
   if (t.includes('club') || t.includes('assinatura') || t.includes('assinar') || t.includes('plano') || t.includes('mensalidade')) return 'club';
-  if (t.includes('agendar') || t.includes('marcar') || t.includes('horario') || t.includes('hora') || t.includes('reservar')) return 'booking';
+  if (t.includes('abre') || t.includes('fecha') || t.includes('funciona') || t.includes('funcionamento') || t.includes('aberto') || t.includes('que horas')) return 'hours';
+  if (t.includes('agendar') || t.includes('marcar') || t.includes('horario') || t.includes('reservar') || t.includes('vaga') || t.includes('encaixe')) return 'booking';
   if (t.includes('cafe') || t.includes('espresso') || t.includes('cappuccino') || t.includes('coado') || t.includes('prensa')) return 'coffee';
   if (t.includes('preco') || t.includes('valor') || t.includes('quanto') || t.includes('tabela') || t.includes('custa')) return 'prices';
-  if (t.includes('onde') || t.includes('endereco') || t.includes('local') || t.includes('fica')) return 'location';
-  if (t.includes('abre') || t.includes('fecha') || t.includes('funciona') || t.includes('funcionamento')) return 'hours';
+  if (t.includes('onde') || t.includes('endereco') || t.includes('local') || t.includes('fica') || t.includes('como chego') || t.includes('localizacao')) return 'location';
   if (t.includes('servico') || t.includes('servicos') || t.includes('o que voce') || t.includes('o que voces')) return 'services';
   if (t.includes('humano') || t.includes('atendente') || t.includes('rodrigo') || t.includes('falar com')) return 'human';
   if (t.includes('obrigad') || t.includes('valeu')) return 'thanks';
@@ -105,17 +143,18 @@ function detectIntent(text) {
 // ---------- hook opcional de LLM (só se houver chave) ----------
 // Compatível com API OpenAI. Desativado por padrão: sem OPENAI_API_KEY,
 // o agente responde só com as regras abaixo.
-async function maybeLLM(text) {
+async function maybeLLM(text, client) {
   const key = process.env.OPENAI_API_KEY;
   if (!key) return null;
   const base = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
   const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
-  const system = `Você é o atendente virtual da ${knowledge.barbershop.name}, em ${knowledge.barbershop.city}. Responda em pt-BR, curto e direto. Use SOMENTE estes dados: serviços ${JSON.stringify(knowledge.services)}; café ${JSON.stringify(knowledge.coffee)}; Club ${JSON.stringify(knowledge.club)}; pagamento: ${knowledge.barbershop.payment_methods.join(' e ')}. Nunca invente preços, horários ou disponibilidade. Nunca diga que é humano. Para agendar, peça serviço, dia e horário preferidos e diga que o Rodrigo confirma. Para assinar o Club, peça o plano e o nome e diga que o Rodrigo manda o link de pagamento. Se não souber, diga que o Rodrigo resolve pessoalmente.`;
+  const known = client?.name ? ` O cliente se chama ${client.name}${client.lastService ? ` e costuma fazer ${client.lastService}` : ''}.` : '';
+  const system = `Você é o atendimento da ${knowledge.barbershop.name}, em ${knowledge.barbershop.city}, respondendo no WhatsApp.${known} Fale como gente: pt-BR informal e educado, frases curtas, sem texto de robô, sem listas longas se não precisar. Use SOMENTE estes dados: serviços ${JSON.stringify(knowledge.services)}; café ${JSON.stringify(knowledge.coffee)}; Club ${JSON.stringify(knowledge.club)}; endereço ${knowledge.barbershop.address}; horários ${knowledge.barbershop.hours}; pagamento: ${knowledge.barbershop.payment_methods.join(' e ')}. Nunca invente preços, horários ou disponibilidade. Nunca diga que é humano. Para agendar, peça serviço, dia e horário preferidos e diga que o Rodrigo confirma. Para assinar o Club, peça o plano e o nome e diga que o Rodrigo manda o link de pagamento. Se não souber, diga que o Rodrigo resolve pessoalmente.`;
   try {
     const res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, { role: 'user', content: text }], temperature: 0.3, max_tokens: 300 }),
+      body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, { role: 'user', content: text }], temperature: 0.7, max_tokens: 300 }),
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -142,16 +181,24 @@ function resetSession(sender) {
 async function handleMessage(sender, text) {
   const session = getSession(sender);
   const t = norm(text);
+  const client = getClient(sender);
+  const nome = client?.name ? firstName(client.name) : null;
+
+  // Registra a conversa (memória do cliente).
+  saveClient(sender, { conversations: (client?.conversations || 0) + 1, lastMessage: text.slice(0, 200) });
 
   // --- fluxo de agendamento em andamento ---
   if (session.state.startsWith('booking_')) {
     if (session.state === 'booking_service') {
       const svc = extractService(text);
-      if (!svc) return 'Qual serviço você quer? Corte (R$ 60), barba (R$ 60), combo cabelo e barba (R$ 95), sobrancelhas (R$ 30) ou selagem (R$ 150).';
+      if (!svc) return pick([
+        'Qual serviço você quer? Corte (R$ 60), barba (R$ 60), combo cabelo e barba (R$ 95), sobrancelhas (R$ 30) ou selagem (R$ 150).',
+        'Me diz o serviço: corte R$ 60, barba R$ 60, combo R$ 95, sobrancelhas R$ 30 ou selagem R$ 150.',
+      ]);
       session.data.service = svc.label;
       session.state = 'booking_day';
       saveSession(sender, session);
-      return `Beleza, ${svc.label}. Pra qual dia? Pode ser hoje, amanhã ou o dia da semana.`;
+      return pick([`Beleza, ${svc.label.toLowerCase()}. Pra qual dia?`, `${svc.label}, anotado. Qual dia fica bom pra você?`]);
     }
     if (session.state === 'booking_day') {
       const day = extractDay(text);
@@ -159,22 +206,37 @@ async function handleMessage(sender, text) {
       session.data.day = day;
       session.state = 'booking_time';
       saveSession(sender, session);
-      return `Dia ${day} anotado. Qual horário você prefere?`;
+      return pick([`Dia ${day}, certo. Qual horário você prefere?`, `${day} anotado. Qual horário fica bom?`]);
     }
     if (session.state === 'booking_time') {
       const time = extractTime(text);
       if (!time) return 'Não entendi o horário. Me diz assim, por exemplo: 10h ou 14:30.';
       session.data.time = time;
+      if (nome) {
+        // Cliente conhecido: não pede o nome de novo.
+        const b = { ...session.data, name: client.name, from: sender, type: 'agendamento', createdAt: new Date().toISOString() };
+        store.append('bookings.json', b);
+        saveClient(sender, { lastService: b.service, lastBooking: `${b.day} ${b.time}` });
+        resetSession(sender);
+        return pick([
+          `Pronto, ${nome}! ${b.service}, ${b.day} às ${b.time}. ${knowledge.booking.confirm_message}`,
+          `Fechado, ${nome}: ${b.service.toLowerCase()} ${b.day} às ${b.time}. ${knowledge.booking.confirm_message}`,
+        ]);
+      }
       session.state = 'booking_name';
       saveSession(sender, session);
-      return 'Só falta seu nome pra eu registrar o pedido. Como você se chama?';
+      return 'Só falta seu nome pra eu registrar. Como você se chama?';
     }
     if (session.state === 'booking_name') {
       session.data.name = text.trim();
       const b = { ...session.data, from: sender, type: 'agendamento', createdAt: new Date().toISOString() };
       store.append('bookings.json', b);
+      saveClient(sender, { name: b.name, lastService: b.service, lastBooking: `${b.day} ${b.time}` });
       resetSession(sender);
-      return `Pronto, ${b.name}! Pedido registrado: ${b.service}, ${b.day} às ${b.time}. ${knowledge.booking.confirm_message}`;
+      return pick([
+        `Pronto, ${firstName(b.name)}! Pedido registrado: ${b.service}, ${b.day} às ${b.time}. ${knowledge.booking.confirm_message}`,
+        `Anotado, ${firstName(b.name)}: ${b.service.toLowerCase()}, ${b.day} às ${b.time}. ${knowledge.booking.confirm_message}`,
+      ]);
     }
   }
 
@@ -187,16 +249,27 @@ async function handleMessage(sender, text) {
       }
       session.data.plan = plan.name;
       session.data.planPrice = plan.price;
+      if (nome) {
+        const lead = { ...session.data, name: client.name, from: sender, type: 'club', createdAt: new Date().toISOString() };
+        store.append('club-leads.json', lead);
+        saveClient(sender, { clubInterest: plan.name });
+        resetSession(sender);
+        return `Fechado, ${nome}! Interesse no plano ${plan.name} (R$ ${plan.price}/mês) registrado. O Rodrigo vai te mandar o link de pagamento por aqui.`;
+      }
       session.state = 'club_name';
       saveSession(sender, session);
-      return `Ótima escolha: ${plan.name} — R$ ${plan.price}/mês. Qual é o seu nome?`;
+      return pick([
+        `Ótima escolha: ${plan.name} — R$ ${plan.price}/mês. Qual é o seu nome?`,
+        `${plan.name}, R$ ${plan.price}/mês. Me diz seu nome pra registrar.`,
+      ]);
     }
     if (session.state === 'club_name') {
       session.data.name = text.trim();
       const lead = { ...session.data, from: sender, type: 'club', createdAt: new Date().toISOString() };
       store.append('club-leads.json', lead);
+      saveClient(sender, { name: lead.name, clubInterest: lead.plan });
       resetSession(sender);
-      return `Fechado, ${lead.name}! Seu interesse no plano ${lead.plan} (R$ ${lead.planPrice}/mês) foi registrado. O Rodrigo vai te mandar o link de pagamento por aqui.`;
+      return `Fechado, ${firstName(lead.name)}! Seu interesse no plano ${lead.plan} (R$ ${lead.planPrice}/mês) foi registrado. O Rodrigo vai te mandar o link de pagamento por aqui.`;
     }
   }
 
@@ -204,30 +277,62 @@ async function handleMessage(sender, text) {
   const intent = detectIntent(text);
 
   if (intent === 'greeting') {
-    return 'Olá! Aqui é o atendimento da Barbearia Sr. Justini. Posso te passar os preços, falar do Club Justini ou agendar um horário. O que você precisa?';
+    if (nome) {
+      const usual = client.lastService ? ` Vai de ${client.lastService.toLowerCase()} de novo?` : '';
+      return pick([
+        `${timeGreeting()}, ${nome}! Que bom te ver por aqui.${usual} Ou precisa de outra coisa?`,
+        `E aí, ${nome}! ${timeGreeting()}.${usual} Me diz o que você precisa.`,
+      ]);
+    }
+    return pick([
+      `${timeGreeting()}! Aqui é o atendimento da Barbearia Sr. Justini. Quer agendar um horário, saber os preços ou conhecer o Club Justini?`,
+      `Opa, ${timeGreeting().toLowerCase()}! Barbearia Sr. Justini por aqui. Posso te passar os preços, falar do Club ou já agendar. O que você precisa?`,
+    ]);
   }
   if (intent === 'booking') {
     const svc = extractService(text);
     const day = extractDay(text);
     const time = extractTime(text);
     if (svc && day && time) {
+      if (nome) {
+        const b = { service: svc.label, day, time, name: client.name, from: sender, type: 'agendamento', createdAt: new Date().toISOString() };
+        store.append('bookings.json', b);
+        saveClient(sender, { lastService: b.service, lastBooking: `${day} ${time}` });
+        return `Anotado, ${nome}: ${svc.label.toLowerCase()}, ${day} às ${time}. ${knowledge.booking.confirm_message}`;
+      }
       session.data = { service: svc.label, day, time };
       session.state = 'booking_name';
       saveSession(sender, session);
-      return `Anotado: ${svc.label}, ${day} às ${time}. Só falta seu nome pra registrar o pedido.`;
+      return `Anotado: ${svc.label.toLowerCase()}, ${day} às ${time}. Só falta seu nome pra registrar.`;
     }
     if (svc) {
       session.data = { service: svc.label };
       session.state = 'booking_day';
       saveSession(sender, session);
-      return `Beleza, ${svc.label}. Pra qual dia?`;
+      return pick([`Beleza, ${svc.label.toLowerCase()}. Pra qual dia?`, `${svc.label}, certo. Qual dia fica bom?`]);
+    }
+    if (client?.lastService) {
+      const usual = knowledge.services.find((s) => s.label === client.lastService);
+      if (usual) {
+        session.data = { service: usual.label };
+        session.state = 'booking_day';
+        saveSession(sender, session);
+        return `Claro${nome ? `, ${nome}` : ''}! Vai de ${usual.label.toLowerCase()} de novo (${money(usual.price)})? Se for outro serviço, me diz. E pra qual dia?`;
+      }
     }
     session.state = 'booking_service';
     session.data = {};
     saveSession(sender, session);
     return 'Claro! Qual serviço você quer agendar? Corte (R$ 60), barba (R$ 60), combo cabelo e barba (R$ 95), sobrancelhas (R$ 30) ou selagem (R$ 150).';
   }
-  if (intent === 'prices') return `Nossos valores:\n${servicesText()}\n\nQuer agendar algum?`;
+  if (intent === 'prices') {
+    const svc = extractService(text);
+    if (svc) return pick([
+      `O ${svc.label.toLowerCase()} sai por ${money(svc.price)}. Quer que eu já agende?`,
+      `${svc.label}: ${money(svc.price)}. Quer marcar um horário?`,
+    ]);
+    return `Nossos valores:\n${servicesText()}\n\nQuer agendar algum?`;
+  }
   if (intent === 'coffee') return `Nosso café:\n${coffeeText()}\n\nPassa aqui pra tomar um enquanto espera.`;
   if (intent === 'services') return `Aqui na Sr. Justini a gente faz:\n${servicesText()}\n\nE tem café fresquinho pra acompanhar. Quer agendar?`;
   if (intent === 'club') {
@@ -235,29 +340,35 @@ async function handleMessage(sender, text) {
       session.state = 'club_plan';
       session.data = {};
       saveSession(sender, session);
-      return `Bora! ${clubText()}\n\nQual plano você quer?`;
+      return `Bora${nome ? `, ${nome}` : ''}! ${clubText()}\n\nQual plano você quer?`;
     }
     return `${clubText()}\n\nQuer assinar? Me diz qual plano que eu já registro seu interesse e o Rodrigo te manda o link de pagamento.`;
   }
   if (intent === 'payment') {
-    return 'O pagamento é por cartão ou Pix. Quem manda o link de pagamento é o Rodrigo, pessoalmente, por aqui mesmo.';
+    return pick([
+      'O pagamento é por cartão ou Pix. Quem manda o link de pagamento é o Rodrigo, pessoalmente, por aqui mesmo.',
+      'Aceitamos cartão e Pix. O link de pagamento o Rodrigo te manda pessoalmente por aqui, tá?',
+    ]);
   }
   if (intent === 'cancel') {
     return 'Cancelamento e remarcação o Rodrigo resolve pessoalmente. Já avisei ele aqui — pode deixar sua mensagem que ele te responde.';
   }
   if (intent === 'location') {
-    return `A gente fica em ${knowledge.barbershop.city}. O atendimento e o agendamento são por aqui, no WhatsApp ${knowledge.barbershop.whatsapp}.`;
+    return pick([
+      `A gente fica na ${knowledge.barbershop.address}. Como chegar: ${knowledge.barbershop.google_maps}\n\nSe quiser, já agendo seu horário por aqui mesmo.`,
+      `Estamos na ${knowledge.barbershop.address} — Praia do Poço, Cabedelo. Mapa: ${knowledge.barbershop.google_maps}`,
+    ]);
   }
   if (intent === 'hours') {
-    return 'Os horários de atendimento o Rodrigo confirma pra você na hora de agendar — me diz o dia e o horário que você prefere que eu já registro o pedido.';
+    return `${knowledge.barbershop.hours}\n\nQuer agendar? Me diz o serviço e o dia que eu registro pra você.`;
   }
   if (intent === 'human') {
     return 'Claro, o Rodrigo atende pessoalmente por aqui também. Pode deixar sua mensagem que ele te responde.';
   }
-  if (intent === 'thanks') return 'Por nada! Precisando, é só chamar.';
+  if (intent === 'thanks') return pick(['Por nada! Precisando, é só chamar.', 'Imagina! Qualquer coisa, chama aqui.']);
 
   // --- fallback: tenta o LLM (se configurado), senão a resposta padrão ---
-  const llmReply = await maybeLLM(text);
+  const llmReply = await maybeLLM(text, client);
   if (llmReply) return llmReply;
   return knowledge.fallback;
 }
