@@ -87,6 +87,7 @@ async function run() {
   check('Club: mostra R$ 165 e R$ 209', c1.includes('R$ 165') && c1.includes('R$ 209'), `resposta: ${c1}`);
   check('Club: mostra R$ 110 e R$ 140', c1.includes('R$ 110') && c1.includes('R$ 140'));
   check('Club: mostra regra dos 4 créditos', c1.includes('4 créditos'));
+  check('Club: fala só do 2º lote para cliente novo', c1.includes('2º lote') && !/1º lote|primeiro lote|esgotado/i.test(c1), `resposta: ${c1}`);
 
   // 9. Fluxo de assinatura do Club
   const c2 = await sendMsg('5583999990004', 'Quero assinar');
