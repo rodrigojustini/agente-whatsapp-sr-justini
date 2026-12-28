@@ -12,9 +12,12 @@ const { fetchWithRetry } = require('./net');
 
 const PORT = process.env.PORT || 3000;
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || '';
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN || '';
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID || '';
-const GRAPH_VERSION = process.env.GRAPH_VERSION || 'v21.0';
+// Limpa espaços/aspas de colagem (token colado com sujeira faz a Meta
+// rejeitar a requisição inteira com página HTML 400, sem JSON de erro).
+const cleanEnv = (v) => (v || '').trim().replace(/^["']|["']$/g, '').replace(/\s+/g, '');
+const WHATSAPP_TOKEN = cleanEnv(process.env.WHATSAPP_TOKEN);
+const PHONE_NUMBER_ID = cleanEnv(process.env.PHONE_NUMBER_ID);
+const GRAPH_VERSION = cleanEnv(process.env.GRAPH_VERSION) || 'v21.0';
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -250,7 +253,7 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   server.listen(PORT, () => {
-    console.log(`Agente Sr. Justini ouvindo na porta ${PORT} (${WHATSAPP_TOKEN && PHONE_NUMBER_ID ? 'AO VIVO (Meta)' : 'dry-run — sem token'})`);
+    console.log(`Agente Sr. Justini ouvindo na porta ${PORT} (${WHATSAPP_TOKEN && PHONE_NUMBER_ID ? 'AO VIVO (Meta)' : 'dry-run — sem token'}) token=${WHATSAPP_TOKEN.length} chars phone_id=${PHONE_NUMBER_ID.length} chars`);
   });
 }
 
