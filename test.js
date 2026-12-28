@@ -32,7 +32,7 @@ async function sendMsg(from, text) {
 
 async function run() {
   // Limpa os dados de testes anteriores.
-  for (const f of ['sessions.json', 'bookings.json', 'club-leads.json', 'outbox.json', 'clients.json']) {
+  for (const f of ['sessions.json', 'bookings.json', 'club-leads.json', 'outbox.json', 'clients.json', 'status-notifications.json']) {
     try { fs.unlinkSync(path.join(store.DATA_DIR, f)); } catch (_) {}
   }
 
@@ -146,6 +146,27 @@ async function run() {
   const outbox2 = store.load('outbox.json', []);
   const audioReply = outbox2[outbox2.length - 1]?.body || '';
   check('áudio sem transcrição: pede por escrito', audioRes.status === 200 && /por escrito/i.test(audioReply), `resposta: ${audioReply}`);
+
+  // 19. Print real do Rodrigo: cliente responde só "60" e a frase final não repete "anotado"
+  await sendMsg('5583999990008', 'Quero agendar');
+  const priceReply = await sendMsg('5583999990008', '60');
+  check('valor ambíguo 60: pergunta corte ou barba', /corte ou barba/i.test(priceReply), `resposta: ${priceReply}`);
+  await sendMsg('5583999990008', 'Corte');
+  const dayReply = await sendMsg('5583999990008', 'Amanhã');
+  check('dia natural: não fala "Dia amanhã"', !/Dia amanhã/i.test(dayReply) && /Amanhã/.test(dayReply), `resposta: ${dayReply}`);
+  await sendMsg('5583999990008', '14h');
+  const finalReply = await sendMsg('5583999990008', 'Regis');
+  check('confirmação sem repetir anotado', !/Anotado.*Anotado/i.test(finalReply) && /Regis/.test(finalReply), `resposta: ${finalReply}`);
+  check('confirmação manda link da agenda', finalReply.includes('barbeariasrjustini.com.br'), `resposta: ${finalReply}`);
+
+  // 20. Link de agendamento + conversão de dia pra data real
+  const linkReply = await sendMsg('5583999990009', 'Me manda o link pra agendar');
+  check('link de agendamento enviado', linkReply.includes('https://barbeariasrjustini.com.br/'), `resposta: ${linkReply}`);
+  const agenda = require('./agenda');
+  const hojeISO = agenda.resolveDate('hoje');
+  const amanhaISO = agenda.resolveDate('amanhã');
+  check('resolveDate hoje/amanhã', /^\d{4}-\d{2}-\d{2}$/.test(hojeISO) && amanhaISO > hojeISO, `${hojeISO} ${amanhaISO}`);
+  check('resolveDate dia da semana e dd/mm', /^\d{4}-\d{2}-\d{2}$/.test(agenda.resolveDate('quinta')) && /^\d{4}-\d{2}-\d{2}$/.test(agenda.resolveDate('31/12')));
 
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();

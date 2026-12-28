@@ -5,8 +5,9 @@
 // em modo dry-run: as respostas vão para data/outbox.json em vez de
 // serem enviadas à Meta — útil para testar sem gastar nada.
 const http = require('http');
-const { handleMessage } = require('./brain');
+const { handleMessage, saveSession } = require('./brain');
 const store = require('./store');
+const agenda = require('./agenda');
 
 const PORT = process.env.PORT || 3000;
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || '';
@@ -118,6 +119,61 @@ const server = http.createServer(async (req, res) => {
         outbox: store.load('outbox.json', []),
       }, null, 2)
     );
+  }
+
+  // Aviso de confirmação/recusa: o banco do app chama aqui quando o
+  // Rodrigo confirma ou cancela um agendamento pendente (trigger
+  // pg_net). Antes de avisar, conferimos o status real no banco com
+  // id + WhatsApp — o POST sozinho não prova nada. Dedupe por
+  // agendamento+status pra não avisar duas vezes.
+  if (req.method === 'POST' && url.pathname === '/appointment-status') {
+    let payload;
+    try {
+      payload = await readBody(req);
+    } catch (_) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error: 'json invalido' }));
+    }
+    const id = payload.id || payload.appointment_id;
+    const whatsapp = String(payload.customer_whatsapp || payload.whatsapp || '').replace(/\D/g, '');
+    if (!id || !whatsapp) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error: 'faltam id/whatsapp' }));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+
+    try {
+      const info = await agenda.getAppointmentStatus(id, whatsapp);
+      if (!info || !['confirmado', 'cancelado'].includes(info.status)) return;
+      const sent = store.load('status-notifications.json', {});
+      const key = `${id}:${info.status}`;
+      if (sent[key]) return;
+      sent[key] = new Date().toISOString();
+      store.save('status-notifications.json', sent);
+
+      const to = whatsapp.startsWith('55') ? whatsapp : `55${whatsapp}`;
+      const first = (info.customer_name || '').trim().split(/\s+/)[0] || '';
+      const when = info.starts_at
+        ? new Date(info.starts_at).toLocaleString('pt-BR', {
+            timeZone: 'America/Fortaleza', day: '2-digit', month: '2-digit',
+            hour: '2-digit', minute: '2-digit',
+          }).replace(', ', ' às ')
+        : '';
+      const service = (info.service_name || 'seu horário').toLowerCase();
+      if (info.status === 'confirmado') {
+        await sendWhatsApp(to,
+          `Pronto${first ? `, ${first}` : ''}! Seu agendamento foi confirmado ✅\n${service}, ${when}, na Barbearia Sr. Justini (Praia do Poço). Te esperamos! Se precisar remarcar, chama por aqui.`);
+      } else {
+        // Recusado/cancelado: já deixa o fluxo aberto pra novo horário.
+        saveSession(to, { state: 'booking_day', data: { service: info.service_name || 'Corte' } });
+        await sendWhatsApp(to,
+          `Oi${first ? `, ${first}` : ''}. Não consegui confirmar ${service} ${when} — esse horário não ficou disponível.\n\nQuer agendar um novo horário? Me diz outro dia que eu tento na hora, ou escolhe pelo link: https://barbeariasrjustini.com.br/`);
+      }
+    } catch (e) {
+      console.error('[appointment-status] erro:', e);
+    }
+    return;
   }
 
   // Verificação do webhook (Meta chama isso ao configurar o webhook).
