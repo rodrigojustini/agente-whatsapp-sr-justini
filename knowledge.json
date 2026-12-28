@@ -19,7 +19,7 @@
     "channel": "Site https://barbeariasrjustini.com.br/ ou WhatsApp"
   },
   "club": {
-    "note": "Parte da v1: o agente explica os planos, qualifica o interesse e recolhe nome + plano de interesse. NÃO envia link de pagamento — o Rodrigo manda o link (Asaas) pessoalmente. Para clientes novos, falar somente do 2º lote e dos planos/valores atuais; nunca mencionar o 1º lote.",
+    "note": "Parte da v1: o agente explica os planos, qualifica o interesse e recolhe nome + plano de interesse. NÃO envia link de pagamento — o Rodrigo manda o link (Asaas) pessoalmente. Nunca usar a palavra lote com o cliente; apresentar somente Club Justini e os planos/valores atualizados.",
     "plans": [
       {
         "id": "cabelo-barba-terca-quarta",
@@ -42,8 +42,7 @@
         "price": 140
       }
     ],
-    "terms": "4 créditos por mês, mínimo de 7 dias entre as visitas. Agendamento pelo WhatsApp. Pagamento por cartão ou Pix.",
-    "batch": "2º lote"
+    "terms": "4 créditos por mês, mínimo de 7 dias entre as visitas. Agendamento pelo WhatsApp. Pagamento por cartão ou Pix."
   },
   "coffee": [
     {

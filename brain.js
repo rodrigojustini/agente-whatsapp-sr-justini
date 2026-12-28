@@ -40,7 +40,7 @@ function coffeeText() {
 
 function clubText() {
   const lines = knowledge.club.plans.map((p) => `• ${p.name}: ${money(p.price)}/mês`).join('\n');
-  return `Club Justini (${knowledge.club.batch}):\n${lines}\n\n${knowledge.club.terms}`;
+  return `Club Justini:\n${lines}\n\n${knowledge.club.terms}`;
 }
 
 // ---------- memória por cliente (aprende com cada conversa) ----------
