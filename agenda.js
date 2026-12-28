@@ -17,11 +17,11 @@ function agendaRealEnabled() {
   return Boolean(process.env.WHATSAPP_TOKEN && process.env.PHONE_NUMBER_ID);
 }
 
-const { fetchWithRetry } = require('./net');
+const { fetchWithRetry, httpsJson } = require('./net');
 
 async function sbFetch(path, options = {}) {
   const { retry = true, ...fetchOptions } = options;
-  const doFetch = retry ? fetchWithRetry : fetch;
+  const doFetch = retry ? fetchWithRetry : httpsJson;
   const res = await doFetch(`${SUPABASE_URL}${path}`, {
     ...fetchOptions,
     headers: {
