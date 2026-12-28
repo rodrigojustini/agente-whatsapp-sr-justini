@@ -30,6 +30,48 @@ function readBody(req) {
   });
 }
 
+// Transcreve um áudio recebido (mensagem de voz do cliente) usando a API
+// de transcrição compatível com OpenAI (Whisper). Só funciona se
+// OPENAI_API_KEY estiver configurada; sem a chave, retorna null e o agente
+// pede o texto ao cliente. O áudio do WhatsApp vem em OGG/Opus.
+async function transcribeAudio(mediaId) {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key || !WHATSAPP_TOKEN) return null;
+  try {
+    // 1) Pega a URL temporária da mídia na Meta.
+    const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${mediaId}`, {
+      headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` },
+    });
+    if (!metaRes.ok) return null;
+    const meta = await metaRes.json();
+    if (!meta.url) return null;
+    // 2) Baixa o áudio (a URL da Meta exige o token).
+    const audioRes = await fetch(meta.url, { headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
+    if (!audioRes.ok) return null;
+    const buf = Buffer.from(await audioRes.arrayBuffer());
+    // 3) Transcreve (pt-BR).
+    const base = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+    const form = new FormData();
+    form.append('file', new Blob([buf], { type: meta.mime_type || 'audio/ogg' }), 'audio.ogg');
+    form.append('model', process.env.TRANSCRIBE_MODEL || 'whisper-1');
+    form.append('language', 'pt');
+    const res = await fetch(`${base}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: form,
+    });
+    if (!res.ok) {
+      console.error('[transcricao] erro:', res.status, await res.text().catch(() => ''));
+      return null;
+    }
+    const data = await res.json();
+    return (data.text || '').trim() || null;
+  } catch (e) {
+    console.error('[transcricao] erro:', e);
+    return null;
+  }
+}
+
 async function sendWhatsApp(to, body) {
   // Modo dry-run (sem credenciais): registra a saída para inspeção/teste.
   if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) {
@@ -100,9 +142,22 @@ const server = http.createServer(async (req, res) => {
         for (const change of entry.changes || []) {
           const value = change.value || {};
           for (const msg of value.messages || []) {
-            if (msg.type !== 'text' || !msg.text?.body) continue;
             const from = msg.from;
-            const reply = await handleMessage(from, msg.text.body);
+            let text = null;
+            if (msg.type === 'text' && msg.text?.body) {
+              text = msg.text.body;
+            } else if (msg.type === 'audio' && msg.audio?.id) {
+              // Mensagem de voz: transcreve e trata como texto.
+              text = await transcribeAudio(msg.audio.id);
+              if (!text) {
+                await sendWhatsApp(from, 'Recebi seu áudio, mas não consegui ouvir por aqui. Pode me mandar por escrito? Assim eu te ajudo na hora.');
+                continue;
+              }
+              console.log(`[audio] ${from}: "${text}"`);
+            } else {
+              continue;
+            }
+            const reply = await handleMessage(from, text);
             await sendWhatsApp(from, reply);
           }
         }

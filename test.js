@@ -135,6 +135,17 @@ async function run() {
   const again = await sendMsg('5583999990002', 'Quero agendar de novo');
   check('cliente conhecido: sugere o serviço de sempre', /corte/i.test(again), `resposta: ${again}`);
 
+  // 18. Áudio sem chave de transcrição: pede por escrito (não fica mudo)
+  const audioRes = await fetch(`${BASE}/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entry: [{ changes: [{ value: { messages: [{ from: '5583999990007', type: 'audio', audio: { id: 'midia-teste' } }] } }] }] }),
+  });
+  await new Promise((r) => setTimeout(r, 150));
+  const outbox2 = store.load('outbox.json', []);
+  const audioReply = outbox2[outbox2.length - 1]?.body || '';
+  check('áudio sem transcrição: pede por escrito', audioRes.status === 200 && /por escrito/i.test(audioReply), `resposta: ${audioReply}`);
+
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();
   process.exit(failed ? 1 : 0);
