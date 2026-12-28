@@ -12,12 +12,18 @@ const https = require('https');
 function httpsJson(url, options = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
+    const headers = {
+      Accept: 'application/json',
+      'User-Agent': 'agente-whatsapp-sr-justini/1.0',
+      ...(options.headers || {}),
+    };
+    if (options.body) headers['Content-Length'] = Buffer.byteLength(options.body);
     const req = https.request(
       {
         hostname: u.hostname,
         path: u.pathname + u.search,
         method: options.method || 'GET',
-        headers: options.headers || {},
+        headers,
         timeout: 20000,
       },
       (res) => {
@@ -29,7 +35,9 @@ function httpsJson(url, options = {}) {
             ok: res.statusCode >= 200 && res.statusCode < 300,
             status: res.statusCode,
             text: async () => text,
-            json: async () => JSON.parse(text),
+            json: async () => {
+              try { return JSON.parse(text); } catch (_) { return { _raw: text.slice(0, 500), _status: res.statusCode }; }
+            },
           });
         });
       }

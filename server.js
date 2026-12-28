@@ -96,7 +96,7 @@ async function sendWhatsApp(to, body) {
     body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body } }),
   });
   const data = await res.json();
-  if (!res.ok) console.error('[meta] erro ao enviar:', JSON.stringify(data));
+  if (!res.ok) console.error('[meta] erro ao enviar (status ' + res.status + '):', JSON.stringify(data).slice(0, 600));
   return data;
 }
 
