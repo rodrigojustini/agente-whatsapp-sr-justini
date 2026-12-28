@@ -65,11 +65,11 @@ function firstName(full) {
 
 // ---------- extração ----------
 const SERVICE_KEYWORDS = [
-  { id: 'combo', words: ['combo', 'cabelo e barba', 'corte e barba', 'cabelo + barba'] },
-  { id: 'corte', words: ['corte', 'cortar', 'cortar o cabelo'] },
-  { id: 'barba', words: ['barba', 'barbear'] },
+  { id: 'combo', words: ['combo', 'cabelo e barba', 'corte e barba', 'cabelo + barba', 'completo', 'trato completo'] },
+  { id: 'corte', words: ['corte', 'cortar', 'cortar o cabelo', 'aparar', 'degrade', 'navalhado', 'dar um trato', 'baixar o cabelo'] },
+  { id: 'barba', words: ['barba', 'barbear', 'fazer a barba'] },
   { id: 'sobrancelha', words: ['sobrancelha'] },
-  { id: 'selagem', words: ['selagem', 'selar'] },
+  { id: 'selagem', words: ['selagem', 'selar', 'alisar'] },
 ];
 
 function extractService(text) {
@@ -125,14 +125,14 @@ function extractClubPlan(text) {
 // ---------- intenções ----------
 function detectIntent(text) {
   const t = norm(text);
-  if (/\b(oi|ola|bom dia|boa tarde|boa noite|eai|e ai|opa|salve)\b/.test(t)) return 'greeting';
+  if (/\b(oi|ola|bom dia|boa tarde|boa noite|eai|e ai|opa|salve|oxe|meu rei|patrao)\b/.test(t)) return 'greeting';
   if (t.includes('cancelar') || t.includes('desmarcar') || t.includes('remarcar')) return 'cancel';
   if (t.includes('link') || t.includes('pagamento') || t.includes('pagar') || t.includes('pix') || t.includes('cartao')) return 'payment';
   if (t.includes('club') || t.includes('assinatura') || t.includes('assinar') || t.includes('plano') || t.includes('mensalidade')) return 'club';
   if (t.includes('abre') || t.includes('fecha') || t.includes('funciona') || t.includes('funcionamento') || t.includes('aberto') || t.includes('que horas')) return 'hours';
-  if (t.includes('agendar') || t.includes('marcar') || t.includes('horario') || t.includes('reservar') || t.includes('vaga') || t.includes('encaixe')) return 'booking';
+  if (t.includes('agendar') || t.includes('marcar') || t.includes('horario') || t.includes('reservar') || t.includes('vaga') || t.includes('encaixe') || t.includes('desenrolar') || t.includes('tem como') || t.includes('da pra')) return 'booking';
   if (t.includes('cafe') || t.includes('espresso') || t.includes('cappuccino') || t.includes('coado') || t.includes('prensa')) return 'coffee';
-  if (t.includes('preco') || t.includes('valor') || t.includes('quanto') || t.includes('tabela') || t.includes('custa')) return 'prices';
+  if (t.includes('preco') || t.includes('valor') || t.includes('quanto') || t.includes('tabela') || t.includes('custa') || t.includes('ta quanto') || t.includes('sai por quanto')) return 'prices';
   if (t.includes('onde') || t.includes('endereco') || t.includes('local') || t.includes('fica') || t.includes('como chego') || t.includes('localizacao')) return 'location';
   if (t.includes('servico') || t.includes('servicos') || t.includes('o que voce') || t.includes('o que voces')) return 'services';
   if (t.includes('humano') || t.includes('atendente') || t.includes('rodrigo') || t.includes('falar com')) return 'human';

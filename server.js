@@ -30,12 +30,19 @@ function readBody(req) {
   });
 }
 
-// Transcreve um áudio recebido (mensagem de voz do cliente) usando a API
-// de transcrição compatível com OpenAI (Whisper). Só funciona se
-// OPENAI_API_KEY estiver configurada; sem a chave, retorna null e o agente
-// pede o texto ao cliente. O áudio do WhatsApp vem em OGG/Opus.
+// Transcreve um áudio recebido (mensagem de voz do cliente) com Whisper
+// (API compatível com OpenAI). Padrão: Groq (grátis, sem cartão, modelo
+// whisper-large-v3 — o que melhor entende sotaque nordestino), com prompt
+// de contexto da barbearia pra não confundir termos locais. Sem chave,
+// retorna null e o agente pede o texto ao cliente. Áudio vem em OGG/Opus.
+const TRANSCRIBE_PROMPT =
+  'Conversa de WhatsApp com a Barbearia Sr. Justini, na Praia do Poço, Cabedelo, Paraíba. ' +
+  'Cliente nordestino falando de corte de cabelo, barba, combo, sobrancelha, selagem, ' +
+  'Club Justini, agendamento, horário, preço, Pix. Expressões locais: oxe, visse, ' +
+  'meu rei, patrão, massa, arretado, desenrolar, dar um trato, aparar, degradê, navalhado.';
+
 async function transcribeAudio(mediaId) {
-  const key = process.env.OPENAI_API_KEY;
+  const key = process.env.TRANSCRIBE_API_KEY || process.env.OPENAI_API_KEY;
   if (!key || !WHATSAPP_TOKEN) return null;
   try {
     // 1) Pega a URL temporária da mídia na Meta.
@@ -49,12 +56,14 @@ async function transcribeAudio(mediaId) {
     const audioRes = await fetch(meta.url, { headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
     if (!audioRes.ok) return null;
     const buf = Buffer.from(await audioRes.arrayBuffer());
-    // 3) Transcreve (pt-BR).
-    const base = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+    // 3) Transcreve (pt-BR, com contexto local pro sotaque nordestino).
+    const base = process.env.TRANSCRIBE_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.groq.com/openai/v1';
     const form = new FormData();
     form.append('file', new Blob([buf], { type: meta.mime_type || 'audio/ogg' }), 'audio.ogg');
-    form.append('model', process.env.TRANSCRIBE_MODEL || 'whisper-1');
+    form.append('model', process.env.TRANSCRIBE_MODEL || 'whisper-large-v3');
     form.append('language', 'pt');
+    form.append('prompt', TRANSCRIBE_PROMPT);
+    form.append('temperature', '0');
     const res = await fetch(`${base}/audio/transcriptions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}` },
