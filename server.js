@@ -8,6 +8,7 @@ const http = require('http');
 const { handleMessage, saveSession } = require('./brain');
 const store = require('./store');
 const agenda = require('./agenda');
+const { fetchWithRetry } = require('./net');
 
 const PORT = process.env.PORT || 3000;
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || '';
@@ -89,7 +90,7 @@ async function sendWhatsApp(to, body) {
     console.log(`[dry-run] -> ${to}: ${body}`);
     return { dryRun: true };
   }
-  const res = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`, {
+  const res = await fetchWithRetry(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_NUMBER_ID}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${WHATSAPP_TOKEN}` },
     body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body } }),
@@ -222,8 +223,18 @@ const server = http.createServer(async (req, res) => {
             } else {
               continue;
             }
-            const reply = await handleMessage(from, text);
-            await sendWhatsApp(from, reply);
+            try {
+              const reply = await handleMessage(from, text);
+              await sendWhatsApp(from, reply);
+            } catch (e) {
+              console.error('[webhook] erro ao responder:', e);
+              // Nunca deixar o cliente no vácuo por uma queda transitória.
+              try {
+                await sendWhatsApp(from, 'Opa, tive uma instabilidade aqui. Pode repetir sua mensagem? Se preferir agendar direto, o link é https://barbeariasrjustini.com.br/');
+              } catch (e2) {
+                console.error('[webhook] fallback também falhou:', e2);
+              }
+            }
           }
         }
       }

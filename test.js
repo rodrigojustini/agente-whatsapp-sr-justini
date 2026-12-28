@@ -168,6 +168,21 @@ async function run() {
   check('resolveDate hoje/amanhã', /^\d{4}-\d{2}-\d{2}$/.test(hojeISO) && amanhaISO > hojeISO, `${hojeISO} ${amanhaISO}`);
   check('resolveDate dia da semana e dd/mm', /^\d{4}-\d{2}-\d{2}$/.test(agenda.resolveDate('quinta')) && /^\d{4}-\d{2}-\d{2}$/.test(agenda.resolveDate('31/12')));
 
+  // 21. Retry de rede: queda transitória não deixa cliente sem resposta
+  const { fetchWithRetry } = require('./net');
+  let tries = 0;
+  const flaky = async () => {
+    tries++;
+    if (tries < 3) throw new TypeError('terminated');
+    return { status: 200, ok: true };
+  };
+  const retried = await fetchWithRetry('https://exemplo.invalid', {}, { fetchImpl: flaky });
+  check('fetchWithRetry tenta de novo após queda', retried.status === 200 && tries === 3);
+  let tries4xx = 0;
+  const authFail = async () => { tries4xx++; return { status: 401, ok: false }; };
+  const noRetry = await fetchWithRetry('https://exemplo.invalid', {}, { fetchImpl: authFail });
+  check('fetchWithRetry não repete erro 4xx', noRetry.status === 401 && tries4xx === 1);
+
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();
   process.exit(failed ? 1 : 0);

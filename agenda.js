@@ -17,9 +17,13 @@ function agendaRealEnabled() {
   return Boolean(process.env.WHATSAPP_TOKEN && process.env.PHONE_NUMBER_ID);
 }
 
+const { fetchWithRetry } = require('./net');
+
 async function sbFetch(path, options = {}) {
-  const res = await fetch(`${SUPABASE_URL}${path}`, {
-    ...options,
+  const { retry = true, ...fetchOptions } = options;
+  const doFetch = retry ? fetchWithRetry : fetch;
+  const res = await doFetch(`${SUPABASE_URL}${path}`, {
+    ...fetchOptions,
     headers: {
       apikey: SUPABASE_ANON_KEY,
       Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
@@ -33,8 +37,8 @@ async function sbFetch(path, options = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
-async function rpc(name, args) {
-  return sbFetch(`/rest/v1/rpc/${name}`, { method: 'POST', body: JSON.stringify(args) });
+async function rpc(name, args, options = {}) {
+  return sbFetch(`/rest/v1/rpc/${name}`, { method: 'POST', body: JSON.stringify(args), ...options });
 }
 
 const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -137,7 +141,7 @@ async function createAppointment({ serviceLabel, dayText, time, customerName, cu
       p_customer_whatsapp: customerWhatsapp,
       p_use_club: useClub,
       p_customer_cpf: null,
-    });
+    }, { retry: false }); // criar agendamento não repete: resposta perdida viraria conflito
     if (res.ok) {
       return {
         ok: true,
