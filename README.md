@@ -8,8 +8,9 @@ usando a **API oficial do WhatsApp Business (Cloud API)** da Meta.
 1. **Atendimento** — responde dúvidas com os dados reais da barbearia:
    preços dos serviços, café, Club Justini, localização e pagamento.
 2. **Agendamento** — recolhe serviço, dia e horário preferidos e o nome do
-   cliente. **Não inventa horários livres** (não há agenda conectada):
-   registra o pedido e avisa que o Rodrigo confirma.
+   cliente, cria direto no app da barbearia e já avisa que está
+   **confirmado** (confirmação automática desde 2026-12-29, sem o Rodrigo
+   confirmar na mão). **Não inventa horários livres**: quem valida é o banco.
 3. **Venda do Club Justini** — explica os planos com valores e regras reais,
    qualifica o interesse e recolhe nome + plano. **Não envia link de
    pagamento**: o Rodrigo manda o link (Asaas) pessoalmente.

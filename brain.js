@@ -195,7 +195,7 @@ async function maybeLLM(text, client) {
   const base = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
   const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
   const known = client?.name ? ` O cliente se chama ${client.name}${client.lastService ? ` e costuma fazer ${client.lastService}` : ''}.` : '';
-  const system = `Você é o atendimento da ${knowledge.barbershop.name}, em ${knowledge.barbershop.city}, respondendo no WhatsApp.${known} Fale como gente: pt-BR informal e educado, frases curtas, sem texto de robô, sem listas longas se não precisar. Use SOMENTE estes dados: serviços ${JSON.stringify(knowledge.services)}; café ${JSON.stringify(knowledge.coffee)}; Club ${JSON.stringify(knowledge.club)}; endereço ${knowledge.barbershop.address}; horários ${knowledge.barbershop.hours}; pagamento: ${knowledge.barbershop.payment_methods.join(' e ')}. Nunca invente preços, horários ou disponibilidade. Nunca diga que é humano. Para agendar, peça serviço, dia e horário preferidos e diga que o Rodrigo confirma. Para assinar o Club, peça o plano e o nome e diga que o Rodrigo manda o link de pagamento. Se não souber, diga que o Rodrigo resolve pessoalmente.`;
+  const system = `Você é o atendimento da ${knowledge.barbershop.name}, em ${knowledge.barbershop.city}, respondendo no WhatsApp.${known} Fale como gente: pt-BR informal e educado, frases curtas, sem texto de robô, sem listas longas se não precisar. Use SOMENTE estes dados: serviços ${JSON.stringify(knowledge.services)}; café ${JSON.stringify(knowledge.coffee)}; Club ${JSON.stringify(knowledge.club)}; endereço ${knowledge.barbershop.address}; horários ${knowledge.barbershop.hours}; pagamento: ${knowledge.barbershop.payment_methods.join(' e ')}. Nunca invente preços, horários ou disponibilidade. Nunca diga que é humano. Para agendar, peça serviço, dia e horário preferidos e diga que o horário já fica confirmado na hora, sem aguardar confirmação manual. Para assinar o Club, peça o plano e o nome e diga que o Rodrigo manda o link de pagamento. Se não souber, diga que o Rodrigo resolve pessoalmente.`;
   try {
     const res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
@@ -224,9 +224,21 @@ function resetSession(sender) {
   saveSession(sender, { state: 'idle', data: {} });
 }
 
-// Fecha o agendamento: cria o pedido pendente direto no app da
-// barbearia (agenda.js). O Rodrigo confirma/recusa no app e o agente
-// avisa o cliente (POST /appointment-status). Se o banco recusar
+// Desde 2026-12-29 o agendamento online nasce CONFIRMADO no app
+// (confirmação automática, sem o Rodrigo confirmar na mão). Quando o
+// agente cria, ele mesmo já avisa o cliente na resposta — então marca
+// o dedupe de status pra notificação do trigger do banco
+// (POST /appointment-status) não repetir a mesma confirmação.
+// Cancelamento pelo Rodrigo continua avisando normalmente.
+function suppressConfirmationNotice(appointmentId) {
+  if (!appointmentId) return;
+  const sent = store.load('status-notifications.json', {});
+  sent[`${appointmentId}:confirmado`] = new Date().toISOString();
+  store.save('status-notifications.json', sent);
+}
+
+// Fecha o agendamento: cria direto no app da barbearia (agenda.js),
+// já confirmado. Se o banco recusar
 // (horário ocupado, fechado, regra do Club), explica e pede outro
 // horário, mantendo o fluxo aberto. Em dry-run/teste, só registra local.
 async function finishBooking(sender, data, customerName) {
@@ -256,6 +268,9 @@ async function finishBooking(sender, data, customerName) {
   }
 
   if (result && result.ok) {
+    // A resposta abaixo já confirma pro cliente; suprime o aviso
+    // duplicado que o trigger do banco mandaria via /appointment-status.
+    suppressConfirmationNotice(result.id);
     b.appointmentId = result.id;
     b.dateISO = result.dateISO;
     b.professional = result.professionalName;
@@ -269,8 +284,8 @@ async function finishBooking(sender, data, customerName) {
   const clubNote = result?.usedClub ? ' Reservado com 1 crédito do seu Club Justini.' : '';
   if (result?.ok) {
     return pick([
-      `Pronto, ${firstName(customerName)}! Pedido criado no app: ${b.service.toLowerCase()}, ${when}.${clubNote} O Rodrigo confirma por aqui mesmo — te aviso assim que ele responder. Se preferir escolher outro horário, é só abrir: ${BOOKING_LINK}`,
-      `Fechado, ${firstName(customerName)}: ${b.service.toLowerCase()}, ${when}, já entrou na agenda da barbearia.${clubNote} Assim que o Rodrigo confirmar, te mando a confirmação por aqui. Link da agenda: ${BOOKING_LINK}`,
+      `Pronto, ${firstName(customerName)}! Seu horário já está confirmado ✅ ${b.service.toLowerCase()}, ${when}, na Barbearia Sr. Justini (Praia do Poço).${clubNote} Te esperamos! Se precisar remarcar, chama por aqui ou abre: ${BOOKING_LINK}`,
+      `Fechado, ${firstName(customerName)}: ${b.service.toLowerCase()}, ${when} — confirmado ✅ já entrou na agenda da barbearia.${clubNote} Te esperamos! Link da agenda: ${BOOKING_LINK}`,
     ]);
   }
   return pick([
@@ -554,4 +569,4 @@ async function handleMessage(sender, text) {
   return knowledge.fallback;
 }
 
-module.exports = { handleMessage, detectIntent, extractService, extractDay, extractTime, extractClubPlan, knowledge, getSession, saveSession, resetSession, equivalentCurrentPlan, expiredRenewalText, _setClubChecker };
+module.exports = { handleMessage, detectIntent, extractService, extractDay, extractTime, extractClubPlan, knowledge, getSession, saveSession, resetSession, equivalentCurrentPlan, expiredRenewalText, _setClubChecker, suppressConfirmationNotice };

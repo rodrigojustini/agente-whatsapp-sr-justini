@@ -82,7 +82,7 @@ function formatDateBR(dateISO) {
   return `${d}/${m}/${y}`;
 }
 
-// Cria o agendamento pendente no app. Retorna:
+// Cria o agendamento no app (nasce confirmado, desde 2026-12-29). Retorna:
 //  { ok:true, id, dateISO, professionalName, usedClub }
 //  { ok:false, error: 'mensagem amigável vinda do banco' }
 //  null quando a agenda real está desligada (teste/dry-run).

@@ -73,7 +73,7 @@ async function run() {
   const b4 = await sendMsg('5583999990002', '10h');
   check('agendar: pede o nome', /nome/i.test(b4));
   const b5 = await sendMsg('5583999990002', 'João');
-  check('agendar: confirma e avisa que Rodrigo confirma', /João/.test(b5) && /Rodrigo vai confirmar/i.test(b5), `resposta: ${b5}`);
+  check('agendar: já nasce confirmado, sem aguardar Rodrigo', /João/.test(b5) && /confirmado/i.test(b5) && !/Rodrigo vai confirmar|aguard/i.test(b5), `resposta: ${b5}`);
   const bookings = store.load('bookings.json', []);
   check('agendamento registrado em bookings.json', bookings.length === 1 && bookings[0].service === 'Corte' && bookings[0].day === 'amanhã' && bookings[0].time === '10:00');
 
@@ -227,7 +227,7 @@ async function run() {
   const v4 = await sendMsg('5583999990011', 'Quero agendar corte amanhã às 14h');
   check('vencido agendando: intercepta com regra (plano equivalente 110)', /venceu dia 01\/01/.test(v4) && v4.includes('R$ 110') && !/lote/i.test(v4), `resposta: ${v4}`);
   const v5 = await sendMsg('5583999990011', 'avulso');
-  check('vencido escolhe avulso: segue agendamento pendente', /avulso/i.test(v5) && /nome/i.test(v5), `resposta: ${v5}`);
+  check('vencido escolhe avulso: segue agendamento', /avulso/i.test(v5) && /nome/i.test(v5), `resposta: ${v5}`);
   await sendMsg('5583999990011', 'Darlan');
   const bookings2 = store.load('bookings.json', []);
   check('agendamento avulso registrado sem crédito', bookings2[bookings2.length - 1].avulso === true && bookings2[bookings2.length - 1].service === 'Corte');
@@ -239,6 +239,13 @@ async function run() {
   const e3 = await sendMsg('5583999990014', 'Quanto é o plano do Club?');
   check('não assinante: Club normal com regra de renovação nos termos', e3.includes('R$ 165') && /renovando no dia do vencimento/i.test(e3) && !/lote/i.test(e3), `resposta: ${e3}`);
   brain._setClubChecker(async () => null);
+
+  // Confirmação automática (2026-12-29): agente que cria já confirma na
+  // conversa e marca o dedupe, pra notificação do trigger não duplicar.
+  brain.suppressConfirmationNotice('appt-teste-123');
+  const notifs = store.load('status-notifications.json', {});
+  check('dedupe: confirmação do agente suprime aviso do trigger', Boolean(notifs['appt-teste-123:confirmado']));
+  check('dedupe: cancelamento continua livre pra avisar', !notifs['appt-teste-123:cancelado']);
 
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();

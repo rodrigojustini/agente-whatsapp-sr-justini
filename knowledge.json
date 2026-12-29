@@ -14,8 +14,8 @@
     "hours": "Terça a sexta, das 9h às 18h. Sábado, das 8h às 16h. Domingo e segunda fechado."
   },
   "booking": {
-    "confirm_message": "O Rodrigo vai confirmar seu horário e te responde por aqui.",
-    "no_calendar_note": "O agente cria o pedido pendente direto no app da barbearia (Supabase) e manda o link da agenda. O Rodrigo confirma ou recusa no app e o agente avisa o cliente por aqui.",
+    "confirm_message": "Seu horário já fica confirmado na hora ✅",
+    "no_calendar_note": "Desde 2026-12-29 o agendamento online nasce confirmado automaticamente no app da barbearia (Supabase), sem confirmação manual do Rodrigo. O agente cria, já avisa o cliente que está confirmado e manda o link da agenda; se o Rodrigo cancelar no app, o agente avisa o cliente.",
     "channel": "Site https://barbeariasrjustini.com.br/ ou WhatsApp"
   },
   "club": {

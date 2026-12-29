@@ -193,10 +193,13 @@ const server = http.createServer(async (req, res) => {
     );
   }
 
-  // Aviso de confirmação/recusa: o banco do app chama aqui quando o
-  // Rodrigo confirma ou cancela um agendamento pendente (trigger
-  // pg_net). Antes de avisar, conferimos o status real no banco com
-  // id + WhatsApp — o POST sozinho não prova nada. Dedupe por
+  // Aviso de status: o banco do app chama aqui via trigger pg_net.
+  // Desde 2026-12-29 o agendamento online nasce confirmado; quem
+  // agendou pelo site recebe a confirmação por aqui, e quem agendou
+  // pelo agente já ouviu "confirmado" na própria conversa (o cérebro
+  // marca o dedupe pra não duplicar). Cancelamento pelo Rodrigo
+  // sempre avisa. Antes de avisar, conferimos o status real no banco
+  // com id + WhatsApp — o POST sozinho não prova nada. Dedupe por
   // agendamento+status pra não avisar duas vezes.
   if (req.method === 'POST' && url.pathname === '/appointment-status') {
     let payload;
@@ -221,6 +224,13 @@ const server = http.createServer(async (req, res) => {
       const sent = store.load('status-notifications.json', {});
       const key = `${id}:${info.status}`;
       if (sent[key]) return;
+      if (info.status === 'confirmado'
+        && store.load('bookings.json', []).some((bk) => bk.appointmentId === id)) {
+        // Criado pelo agente: cliente já recebeu a confirmação na conversa.
+        sent[key] = new Date().toISOString();
+        store.save('status-notifications.json', sent);
+        return;
+      }
       sent[key] = new Date().toISOString();
       store.save('status-notifications.json', sent);
 
@@ -240,7 +250,7 @@ const server = http.createServer(async (req, res) => {
         // Recusado/cancelado: já deixa o fluxo aberto pra novo horário.
         saveSession(to, { state: 'booking_day', data: { service: info.service_name || 'Corte' } });
         await sendWhatsApp(to,
-          `Oi${first ? `, ${first}` : ''}. Não consegui confirmar ${service} ${when} — esse horário não ficou disponível.\n\nQuer agendar um novo horário? Me diz outro dia que eu tento na hora, ou escolhe pelo link: https://barbeariasrjustini.com.br/`);
+          `Oi${first ? `, ${first}` : ''}. Seu horário de ${service} ${when} foi cancelado — desculpa o transtorno.\n\nQuer agendar um novo horário? Me diz outro dia que eu tento na hora, ou escolhe pelo link: https://barbeariasrjustini.com.br/`);
       }
     } catch (e) {
       console.error('[appointment-status] erro:', e);
