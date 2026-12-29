@@ -204,6 +204,42 @@ async function run() {
   });
   check('painel CORS bloqueia origem estranha', !panelCorsBad.headers.get('access-control-allow-origin'));
 
+  // 23. Regra de renovação (2026-12-29): vencido sem renovar
+  const brain = require('./brain');
+  const clubStates = {
+    '5583999990010': { is_subscriber: true, renewal_status: 'vencido_nao_renovado', plan_kind: 'livre', plan_name: '1º lote — Cabelo + Barba Livre', cycle_end: '2027-01-03', credits_remaining: 0 },
+    '5583999990011': { is_subscriber: true, renewal_status: 'vencido_nao_renovado', plan_kind: 'terca_quarta', plan_name: '1º lote — Só Corte Terça e Quarta', cycle_end: '2027-01-01', credits_remaining: 0 },
+    '5583999990012': { is_subscriber: true, renewal_status: 'em_dia', plan_kind: 'livre', plan_name: '1º lote — Cabelo + Barba Livre', cycle_end: '2027-01-18', credits_remaining: 3 },
+    '5583999990013': { is_subscriber: true, renewal_status: 'em_dia', awaiting_first_use: true, plan_kind: 'terca_quarta', plan_name: '1º lote — Cabelo + Barba Terça e Quarta', cycle_end: null, credits_remaining: 4 },
+  };
+  brain._setClubChecker(async (sender) => clubStates[sender] || { is_subscriber: false, renewal_status: null });
+
+  const v1 = await sendMsg('5583999990010', 'E meu Club, como fica?');
+  check('vencido: avisa vencimento 03/01 e valor atualizado 209', /venceu dia 03\/01/.test(v1) && v1.includes('R$ 209'), `resposta: ${v1}`);
+  check('vencido: oferece avulso e nunca fala lote', /avulso/i.test(v1) && v1.includes('R$ 95') && !/lote/i.test(v1), `resposta: ${v1}`);
+  const v2 = await sendMsg('5583999990010', 'Quero voltar pro Club');
+  check('vencido volta ao Club: pede nome no plano atualizado', /209/.test(v2) && /nome/i.test(v2) && !/lote/i.test(v2), `resposta: ${v2}`);
+  const v3 = await sendMsg('5583999990010', 'Isac');
+  const leads2 = store.load('club-leads.json', []);
+  const renewalLead = leads2[leads2.length - 1];
+  check('lead de retorno indica valor atualizado p/ link certo', /Isac/.test(v3) && renewalLead.planPrice === 209 && renewalLead.renewalExpired === true && /2o lote/.test(renewalLead.linkBatch), JSON.stringify(renewalLead));
+
+  const v4 = await sendMsg('5583999990011', 'Quero agendar corte amanhã às 14h');
+  check('vencido agendando: intercepta com regra (plano equivalente 110)', /venceu dia 01\/01/.test(v4) && v4.includes('R$ 110') && !/lote/i.test(v4), `resposta: ${v4}`);
+  const v5 = await sendMsg('5583999990011', 'avulso');
+  check('vencido escolhe avulso: segue agendamento pendente', /avulso/i.test(v5) && /nome/i.test(v5), `resposta: ${v5}`);
+  await sendMsg('5583999990011', 'Darlan');
+  const bookings2 = store.load('bookings.json', []);
+  check('agendamento avulso registrado sem crédito', bookings2[bookings2.length - 1].avulso === true && bookings2[bookings2.length - 1].service === 'Corte');
+
+  const e1 = await sendMsg('5583999990012', 'Quanto é o plano do Club?');
+  check('em dia: Club normal, sem aviso de vencimento', e1.includes('R$ 209') && !/venceu/i.test(e1) && !/lote/i.test(e1), `resposta: ${e1}`);
+  const e2 = await sendMsg('5583999990013', 'Quero agendar um corte');
+  check('aguardando primeiro uso: agendamento normal, sem vencimento', /dia/i.test(e2) && !/venceu/i.test(e2), `resposta: ${e2}`);
+  const e3 = await sendMsg('5583999990014', 'Quanto é o plano do Club?');
+  check('não assinante: Club normal com regra de renovação nos termos', e3.includes('R$ 165') && /renovando no dia do vencimento/i.test(e3) && !/lote/i.test(e3), `resposta: ${e3}`);
+  brain._setClubChecker(async () => null);
+
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();
   process.exit(failed ? 1 : 0);

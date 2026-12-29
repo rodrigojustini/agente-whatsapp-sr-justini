@@ -46,6 +46,41 @@ function clubText() {
   return `Club Justini:\n${lines}\n\n${knowledge.club.terms}`;
 }
 
+// ---------- regra de renovação (Rodrigo, 2026-12-29) ----------
+// Assinante que não renova no dia do vencimento perde o valor antigo:
+// volta pelo valor atualizado ou paga avulso. Nunca dizer "lote" ao
+// cliente (regra de 2026-12-28) — nem ecoar o nome interno do plano,
+// que pode conter essa palavra.
+let clubChecker = (sender) => agenda.checkClubSubscriber(sender);
+function _setClubChecker(fn) { clubChecker = fn; } // só para testes
+
+function equivalentCurrentPlan(club) {
+  const name = norm(club?.plan_name || '');
+  const kind = club?.plan_kind === 'terca_quarta' ? 'terca-quarta' : 'livre';
+  let type = null;
+  if (name.includes('cabelo') && name.includes('barba')) type = 'cabelo-barba';
+  else if (name.includes('so corte') || name.includes('so barba')) type = 'so-corte-barba';
+  if (!type) return null;
+  return knowledge.club.plans.find((p) => p.id === `${type}-${kind}`) || null;
+}
+
+function formatDayMonth(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  return m ? `${m[3]}/${m[2]}` : null;
+}
+
+function expiredRenewalText(club, nome) {
+  const plan = equivalentCurrentPlan(club);
+  const when = formatDayMonth(club?.cycle_end);
+  const combo = knowledge.services.find((s) => s.id === 'combo');
+  const corte = knowledge.services.find((s) => s.id === 'corte');
+  const head = `Fala${nome ? `, ${nome}` : ''}! Seu ciclo do Club Justini ${when ? `venceu dia ${when}` : 'venceu'} e não foi renovado, então o valor antigo não vale mais.`;
+  if (plan) {
+    return `${head}\n\nPra voltar pro Club é pelo valor atualizado: ${plan.name} — ${money(plan.price)}/mês. Se preferir, agenda avulso: combo cabelo e barba ${money(combo.price)}, corte ou barba ${money(corte.price)}.\n\nQual você quer: voltar pro Club ou agendar avulso?`;
+  }
+  return `${head}\n\nPra voltar pro Club é pelos valores atualizados:\n${clubText()}\n\nSe preferir, agenda avulso: combo cabelo e barba ${money(combo.price)}, corte ou barba ${money(corte.price)}.\n\nQual você quer: voltar pro Club ou agendar avulso?`;
+}
+
 // ---------- memória por cliente (aprende com cada conversa) ----------
 function getClient(sender) {
   const clients = store.load('clients.json', {});
@@ -204,6 +239,7 @@ async function finishBooking(sender, data, customerName) {
       time: b.time,
       customerName,
       customerWhatsapp: sender,
+      forceAvulso: Boolean(data.avulso),
     });
   } catch (e) {
     console.error('[agenda] erro ao agendar:', e);
@@ -251,6 +287,65 @@ async function handleMessage(sender, text) {
 
   // Registra a conversa (memória do cliente).
   saveClient(sender, { conversations: (client?.conversations || 0) + 1, lastMessage: text.slice(0, 200) });
+
+  // --- assinante vencido escolhendo: Club (valor atualizado) ou avulso ---
+  if (session.state === 'club_renewal_choice') {
+    const pending = session.data.pending || {};
+    const wantsClub = /\b(club|voltar|renovar|renovacao|assinatura|assinar|atualizado)\b/.test(t)
+      || (session.data.planPrice && t.includes(String(session.data.planPrice)));
+    const wantsAvulso = /\b(avulso|agendar|marcar|corte|barba|combo)\b/.test(t) && !wantsClub;
+    if (wantsClub) {
+      const plan = knowledge.club.plans.find((p) => p.id === session.data.planId)
+        || extractClubPlan(text);
+      if (!plan) {
+        session.state = 'club_plan';
+        session.data = { renewalExpired: true };
+        saveSession(sender, session);
+        return `Bora! ${clubText()}\n\nQual plano você quer?`;
+      }
+      // Lead interno pro Rodrigo mandar o link certo (valor atualizado);
+      // a marcação do lote fica só no registro, nunca na msg ao cliente.
+      const leadData = {
+        plan: plan.name, planPrice: plan.price,
+        renewalExpired: true, linkBatch: '2o lote (valor atualizado)',
+      };
+      if (nome) {
+        const lead = { ...leadData, name: client.name, from: sender, type: 'club', createdAt: new Date().toISOString() };
+        store.append('club-leads.json', lead);
+        saveClient(sender, { clubInterest: plan.name });
+        resetSession(sender);
+        return `Fechado, ${nome}! Você volta pro Club no plano ${plan.name} — ${money(plan.price)}/mês. O Rodrigo vai te mandar o link de pagamento por aqui.`;
+      }
+      session.state = 'club_name';
+      session.data = leadData;
+      saveSession(sender, session);
+      return `${plan.name} — ${money(plan.price)}/mês. Me diz seu nome pra registrar.`;
+    }
+    if (wantsAvulso) {
+      const svc = extractService(text)
+        || knowledge.services.find((s) => s.label === pending.service);
+      const day = extractDay(text) || pending.day;
+      const time = extractTime(text) || pending.time;
+      if (svc && day && time) {
+        if (nome) return finishBooking(sender, { service: svc.label, day, time, avulso: true }, client.name);
+        session.state = 'booking_name';
+        session.data = { service: svc.label, day, time, avulso: true };
+        saveSession(sender, session);
+        return `Anotado avulso: ${svc.label.toLowerCase()}, ${day} às ${time}. Só falta seu nome pra registrar.`;
+      }
+      if (svc) {
+        session.state = 'booking_day';
+        session.data = { service: svc.label, avulso: true };
+        saveSession(sender, session);
+        return `Beleza, ${svc.label.toLowerCase()} avulso. Pra qual dia?`;
+      }
+      session.state = 'booking_service';
+      session.data = { avulso: true };
+      saveSession(sender, session);
+      return 'Fechado, avulso. Qual serviço você quer? Corte (R$ 60), barba (R$ 60), combo cabelo e barba (R$ 95), sobrancelhas (R$ 30) ou selagem (R$ 150).';
+    }
+    return 'Me diz só isso: quer voltar pro Club pelo valor atualizado ou prefere agendar avulso?';
+  }
 
   // --- fluxo de agendamento em andamento ---
   if (session.state.startsWith('booking_')) {
@@ -307,6 +402,9 @@ async function handleMessage(sender, text) {
       }
       session.data.plan = plan.name;
       session.data.planPrice = plan.price;
+      if (session.data.renewalExpired) {
+        session.data.linkBatch = '2o lote (valor atualizado)';
+      }
       if (nome) {
         const lead = { ...session.data, name: client.name, from: sender, type: 'club', createdAt: new Date().toISOString() };
         store.append('club-leads.json', lead);
@@ -333,6 +431,31 @@ async function handleMessage(sender, text) {
 
   // --- intenções (fora de fluxo) ---
   const intent = detectIntent(text);
+
+  // Assinante vencido sem renovar: responde direto com a regra antes
+  // de qualquer fluxo de Club/agendamento (sem oferecer crédito vencido).
+  if (intent === 'club' || intent === 'booking') {
+    let club = null;
+    try { club = await clubChecker(sender); } catch (_) { club = null; }
+    if (club?.is_subscriber && club.renewal_status === 'vencido_nao_renovado') {
+      const plan = equivalentCurrentPlan(club);
+      const svc = extractService(text);
+      saveSession(sender, {
+        state: 'club_renewal_choice',
+        data: {
+          planId: plan?.id || null,
+          planPrice: plan?.price || null,
+          cycleEnd: club.cycle_end || null,
+          pending: {
+            service: svc?.label || null,
+            day: extractDay(text),
+            time: extractTime(text),
+          },
+        },
+      });
+      return expiredRenewalText(club, nome);
+    }
+  }
 
   if (intent === 'greeting') {
     if (nome) {
@@ -431,4 +554,4 @@ async function handleMessage(sender, text) {
   return knowledge.fallback;
 }
 
-module.exports = { handleMessage, detectIntent, extractService, extractDay, extractTime, extractClubPlan, knowledge, getSession, saveSession, resetSession };
+module.exports = { handleMessage, detectIntent, extractService, extractDay, extractTime, extractClubPlan, knowledge, getSession, saveSession, resetSession, equivalentCurrentPlan, expiredRenewalText, _setClubChecker };

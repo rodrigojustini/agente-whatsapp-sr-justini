@@ -86,7 +86,24 @@ function formatDateBR(dateISO) {
 //  { ok:true, id, dateISO, professionalName, usedClub }
 //  { ok:false, error: 'mensagem amigável vinda do banco' }
 //  null quando a agenda real está desligada (teste/dry-run).
-async function createAppointment({ serviceLabel, dayText, time, customerName, customerWhatsapp }) {
+// Estado do Club do remetente (regra de renovação, 2026-12-29):
+// renewal_status 'em_dia' | 'vencido_nao_renovado' | null.
+// Só consulta com a agenda real ligada — teste local nunca chama o banco.
+async function checkClubSubscriber(customerWhatsapp) {
+  if (!agendaRealEnabled()) return null;
+  try {
+    const res = await rpc('check_club_subscriber', {
+      p_whatsapp: customerWhatsapp,
+      p_date: null,
+      p_cpf: null,
+    });
+    return res.ok ? res.data : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function createAppointment({ serviceLabel, dayText, time, customerName, customerWhatsapp, forceAvulso = false }) {
   if (!agendaRealEnabled()) return null;
   const dateISO = resolveDate(dayText);
   if (!dateISO) return { ok: false, error: 'Não entendi o dia. Me diz hoje, amanhã ou um dia da semana.' };
@@ -124,12 +141,17 @@ async function createAppointment({ serviceLabel, dayText, time, customerName, cu
   // regras do plano validadas no servidor. Se o banco recusar por
   // regra do Club, NÃO cai para avulso escondido: avisa o cliente.
   let useClub = false;
-  const clubRes = await rpc('check_club_subscriber', {
-    p_whatsapp: customerWhatsapp,
-    p_date: dateISO,
-    p_cpf: null,
-  });
-  if (clubRes.ok && clubRes.data && clubRes.data.is_subscriber) useClub = true;
+  if (!forceAvulso) {
+    const clubRes = await rpc('check_club_subscriber', {
+      p_whatsapp: customerWhatsapp,
+      p_date: dateISO,
+      p_cpf: null,
+    });
+    // Vencido sem renovar não usa crédito (regra 2026-12-29); o cérebro
+    // já ofereceu valor atualizado ou avulso antes de chegar aqui.
+    if (clubRes.ok && clubRes.data && clubRes.data.is_subscriber
+      && clubRes.data.renewal_status !== 'vencido_nao_renovado') useClub = true;
+  }
 
   let lastError = null;
   for (const professional of candidates) {
@@ -170,7 +192,7 @@ async function getAppointmentStatus(id, customerWhatsapp) {
   return res.data;
 }
 
-module.exports = { createAppointment, getAppointmentStatus, resolveDate, formatDateBR, agendaRealEnabled };
+module.exports = { createAppointment, getAppointmentStatus, resolveDate, formatDateBR, agendaRealEnabled, checkClubSubscriber };
 
 // ---------- Painel de conversas ----------
 // O agente grava cada mensagem no Supabase (painel do Rodrigo) via RPC
