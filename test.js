@@ -112,7 +112,7 @@ async function run() {
 
   // 12. Pergunta fora do escopo → fallback honesto
   const p3 = await sendMsg('5583999990005', 'Vocês vendem moto?');
-  check('fora do escopo: fallback sem inventar', /Rodrigo resolve pessoalmente/i.test(p3));
+  check('fora do escopo: pede confirmacao curta sem inventar', /agendar|preço|Club/i.test(p3) && !/moto/i.test(p3.replace('Vocês vendem moto?','')));
 
   // 13. Não afirma ser humano
   const allReplies = outbox.map((m) => m.body).join('\n');
@@ -246,6 +246,23 @@ async function run() {
   const notifs = store.load('status-notifications.json', {});
   check('dedupe: confirmação do agente suprime aviso do trigger', Boolean(notifs['appt-teste-123:confirmado']));
   check('dedupe: cancelamento continua livre pra avisar', !notifs['appt-teste-123:cancelado']);
+
+  // Áudios reais de 2026-12-30 que o agente nao entendeu (transcricao
+  // estava boa; o cerebro caia em saudacao/fallback). Regressao:
+  const a1 = await sendMsg('5583999990021', 'Fala, meu brother, beleza, eu gostaria de agendar um horário contigo, pode ser amanhã às 16 horas. Aí, se tu puder, meu irmão, por favor, visse. Eita, oxe, eu vi aqui que tu só atende de meio dia, até meio dia. Pode marcar de meio dia pra mim, por favor? Rodrigo, meu nome.');
+  check('audio longo: entende agendar amanha meio-dia (correcao vence 16h) e pede so o servico', /Entendi: amanhã às 12:00/.test(a1) && /serviço/i.test(a1), `resposta: ${a1}`);
+  const a2 = await sendMsg('5583999990021', 'combo');
+  check('audio longo: servico dito depois fecha com dia/hora/nome ja ditos', /confirmado|registrado|Anotado/i.test(a2) && /12:00/.test(a2), `resposta: ${a2}`);
+  const a3 = await sendMsg('5583999990022', 'Tu entendesse o que eu falei no áudio aí?');
+  check('clarify: entendesse nao cai no fallback', /Entendi sim|Ouvi sim/.test(a3), `resposta: ${a3}`);
+  const a4 = await sendMsg('5583999990023', 'Oxe, quer dizer que você não entende o que eu escrevi por cima, não? Por favor, veja aí, meu rei.');
+  check('clarify: oxe+meu rei nao vira saudacao generica', /Entendi sim|Ouvi sim/.test(a4), `resposta: ${a4}`);
+  const a5 = await sendMsg('5583999990024', 'Meu rei me diga hoje tem horário');
+  check('hoje tem horario: guarda o dia e pede servico', /Entendi: hoje/.test(a5) && /serviço/i.test(a5), `resposta: ${a5}`);
+  const a6 = await sendMsg('5583999990024', 'corte às 4 da tarde, meu nome é Carlos');
+  check('servico+4 da tarde+nome fecha agendamento hoje 16:00', /16:00/.test(a6), `resposta: ${a6}`);
+  const a7 = await sendMsg('5583999990025', 'oxe meu rei, quanto é a sombrancelha?');
+  check('variante transcricao sombrancelha = R$ 30', a7.includes('R$ 30'), `resposta: ${a7}`);
 
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();

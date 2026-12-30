@@ -104,10 +104,10 @@ function firstName(full) {
 // ---------- extração ----------
 const SERVICE_KEYWORDS = [
   { id: 'combo', words: ['combo', 'cabelo e barba', 'corte e barba', 'cabelo + barba', 'completo', 'trato completo'] },
-  { id: 'corte', words: ['corte', 'cortar', 'cortar o cabelo', 'aparar', 'degrade', 'navalhado', 'dar um trato', 'baixar o cabelo'] },
+  { id: 'corte', words: ['corte', 'cortar', 'cortar o cabelo', 'aparar', 'degrade', 'navalhado', 'dar um trato', 'baixar o cabelo', 'corta o cabelo', 'cortar cabelo', 'cabelo na regua', 'na regua', 'pezinho'] },
   { id: 'barba', words: ['barba', 'barbear', 'fazer a barba'] },
-  { id: 'sobrancelha', words: ['sobrancelha'] },
-  { id: 'selagem', words: ['selagem', 'selar', 'alisar'] },
+  { id: 'sobrancelha', words: ['sobrancelha', 'sombrancelha', 'sobrancelhas'] },
+  { id: 'selagem', words: ['selagem', 'celagem', 'selar', 'alisar', 'progressiva'] },
 ];
 
 function extractService(text) {
@@ -131,14 +131,59 @@ function extractDay(text) {
   return null;
 }
 
+const HOUR_WORDS = { uma:1, duas:2, tres:3, quatro:4, cinco:5, seis:6, sete:7, oito:8, nove:9, dez:10, onze:11, doze:12, treze:13, quatorze:14, catorze:14, quinze:15, dezesseis:16, dezessete:17, dezoito:18 };
 function extractTime(text) {
   const t = norm(text);
-  const m = t.match(/\b(\d{1,2})[:h](\d{2})\b/) || t.match(/\b(\d{1,2})\s*h\b/);
-  if (!m) return null;
-  const h = parseInt(m[1], 10);
-  const min = m[2] ? parseInt(m[2], 10) : 0;
-  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
-  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  // Coleta TODAS as mencoes com posicao; a ultima vence, porque em
+  // audio o cliente se corrige ("amanha as 16 horas... pode marcar
+  // de meio dia") — vale a correcao, nao o primeiro horario citado.
+  const found = [];
+  const push = (idx, h, min) => { if (h >= 0 && h <= 23 && min >= 0 && min <= 59) found.push({ idx, h, min }); };
+  let m;
+  const reClock = /\b(\d{1,2})[:h](\d{2})\b/g;
+  while ((m = reClock.exec(t))) push(m.index, +m[1], +m[2]);
+  const reHours = /\b(\d{1,2})\s*(?:h|horas?|hrs?)\b/g;
+  while ((m = reHours.exec(t))) push(m.index, +m[1], 0);
+  const rePeriod = /\b(\d{1,2})\s*(?:e meia|e\s*(\d{2}))?\s*da\s+(manha|tarde|noite)\b/g;
+  while ((m = rePeriod.exec(t))) {
+    let h = +m[1];
+    if ((m[3] === 'tarde' || m[3] === 'noite') && h < 12) h += 12;
+    push(m.index, h, m[0].includes('meia') ? 30 : (m[2] ? +m[2] : 0));
+  }
+  const reWord = new RegExp('\\b(' + Object.keys(HOUR_WORDS).join('|') + ')\\s*(?:horas?)?\\s*(?:da\\s+(manha|tarde|noite))?\\b', 'g');
+  while ((m = reWord.exec(t))) {
+    // So vale por extenso se vier com "horas" ou periodo, pra nao
+    // confundir "quatro creditos" com horario.
+    if (!/horas?|da\s+(manha|tarde|noite)/.test(m[0])) continue;
+    let h = HOUR_WORDS[m[1]];
+    if ((m[2] === 'tarde' || m[2] === 'noite') && h < 12) h += 12;
+    push(m.index, h, 0);
+  }
+  const reNoon = /\bmeio[- ]dia\b/g;
+  while ((m = reNoon.exec(t))) push(m.index, 12, 0);
+  if (!found.length) return null;
+  found.sort((a, b) => a.idx - b.idx);
+  const last = found[found.length - 1];
+  return `${String(last.h).padStart(2, '0')}:${String(last.min).padStart(2, '0')}`;
+}
+
+// Nome dito no audio: "meu nome e Rodrigo", "Rodrigo, meu nome",
+// "me chamo Rodrigo", "sou o Rodrigo".
+function extractName(text) {
+  const t = norm(text);
+  const patterns = [
+    /meu nome (?:e|eh)\s+([a-z]+(?:\s+[a-z]+)?)/,
+    /me chamo\s+([a-z]+(?:\s+[a-z]+)?)/,
+    /\b([a-z]+),?\s+meu nome\b/,
+    /\bsou (?:o|a)\s+([a-z]+)\b/,
+  ];
+  for (const re of patterns) {
+    const m = t.match(re);
+    if (m && m[1] && m[1].length > 1) {
+      return m[1].split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    }
+  }
+  return null;
 }
 
 function extractServicesByPrice(text) {
@@ -170,19 +215,24 @@ function extractClubPlan(text) {
 // ---------- intenções ----------
 function detectIntent(text) {
   const t = norm(text);
-  if (/\b(oi|ola|bom dia|boa tarde|boa noite|eai|e ai|opa|salve|oxe|meu rei|patrao)\b/.test(t)) return 'greeting';
+  // "Tu entendesse o que eu falei?" — cliente conferindo se o audio
+  // foi entendido. Responde recapitulando, nunca cai no fallback.
+  if (/(entend|ouv|escut).{0,30}(audio|falei|disse|escrevi|mensagem)/.test(t) || /entendesse|entendeu o que/.test(t)) return 'clarify';
   if (t.includes('cancelar') || t.includes('desmarcar') || t.includes('remarcar')) return 'cancel';
   if ((t.includes('link') || t.includes('site')) && (t.includes('agend') || t.includes('horario') || t.includes('marcar'))) return 'booking_link';
   if (t.includes('link') || t.includes('pagamento') || t.includes('pagar') || t.includes('pix') || t.includes('cartao')) return 'payment';
   if (t.includes('club') || t.includes('assinatura') || t.includes('assinar') || t.includes('plano') || t.includes('mensalidade')) return 'club';
   if (t.includes('abre') || t.includes('fecha') || t.includes('funciona') || t.includes('funcionamento') || t.includes('aberto') || t.includes('que horas')) return 'hours';
-  if (t.includes('agendar') || t.includes('marcar') || t.includes('horario') || t.includes('reservar') || t.includes('vaga') || t.includes('encaixe') || t.includes('desenrolar') || t.includes('tem como') || t.includes('da pra')) return 'booking';
+  // Agendamento antes da saudacao: audio longo comeca com "fala meu
+  // brother... oxe" e pede horario no meio — a intencao e agendar.
+  if (t.includes('agendar') || t.includes('agendamento') || t.includes('marcar') || t.includes('horario') || t.includes('reservar') || t.includes('vaga') || t.includes('encaixe') || t.includes('desenrolar') || t.includes('tem como') || t.includes('da pra') || /\btem (algum )?horario\b/.test(t)) return 'booking';
   if (t.includes('cafe') || t.includes('espresso') || t.includes('cappuccino') || t.includes('coado') || t.includes('prensa')) return 'coffee';
   if (t.includes('preco') || t.includes('valor') || t.includes('quanto') || t.includes('tabela') || t.includes('custa') || t.includes('ta quanto') || t.includes('sai por quanto')) return 'prices';
   if (t.includes('onde') || t.includes('endereco') || t.includes('local') || t.includes('fica') || t.includes('como chego') || t.includes('localizacao')) return 'location';
   if (t.includes('servico') || t.includes('servicos') || t.includes('o que voce') || t.includes('o que voces')) return 'services';
-  if (t.includes('humano') || t.includes('atendente') || t.includes('rodrigo') || t.includes('falar com')) return 'human';
   if (t.includes('obrigad') || t.includes('valeu')) return 'thanks';
+  if (/\b(oi|ola|bom dia|boa tarde|boa noite|eai|e ai|opa|salve|oxe|oxente|meu rei|patrao|meu brother|beleza)\b/.test(t)) return 'greeting';
+  if (t.includes('humano') || t.includes('atendente') || t.includes('falar com')) return 'human';
   return 'unknown';
 }
 
@@ -294,6 +344,38 @@ async function finishBooking(sender, data, customerName) {
   ]);
 }
 
+// Avanca o fluxo de agendamento pedindo SO o que falta. Audio longo
+// costuma trazer dia/horario/nome de uma vez, sem o servico — nada
+// do que o cliente ja disse pode ser descartado.
+async function advanceBooking(sender, session, client) {
+  const d = session.data;
+  if (!d.service) {
+    session.state = 'booking_service';
+    saveSession(sender, session);
+    const parts = [];
+    if (d.day) parts.push(d.day);
+    if (d.time) parts.push(`às ${d.time}`);
+    const heard = parts.length ? `Entendi: ${parts.join(' ')}. ` : '';
+    return `${heard}Só falta o serviço: corte (R$ 60), barba (R$ 60), combo cabelo e barba (R$ 95), sobrancelhas (R$ 30) ou selagem (R$ 150)?`;
+  }
+  if (!d.day) {
+    session.state = 'booking_day';
+    saveSession(sender, session);
+    return pick([`Beleza, ${d.service.toLowerCase()}. Pra qual dia?`, `${d.service}, anotado. Qual dia fica bom pra você?`]);
+  }
+  if (!d.time) {
+    session.state = 'booking_time';
+    saveSession(sender, session);
+    const dayLabel = d.day.charAt(0).toUpperCase() + d.day.slice(1);
+    return pick([`${dayLabel}, certo. Qual horário você prefere?`, `${dayLabel} anotado. Qual horário fica bom?`]);
+  }
+  const name = d.name || client?.name;
+  if (name) return finishBooking(sender, d, name);
+  session.state = 'booking_name';
+  saveSession(sender, session);
+  return `Anotado: ${d.service.toLowerCase()}, ${d.day} às ${d.time}. Só falta seu nome pra registrar.`;
+}
+
 async function handleMessage(sender, text) {
   const session = getSession(sender);
   const t = norm(text);
@@ -373,35 +455,31 @@ async function handleMessage(sender, text) {
           return `O de ${money(byPrice[0].price)} pode ser ${byPrice.map((s) => s.label.toLowerCase()).join(' ou ')}. Qual dos dois você quer?`;
         }
       }
+      // Atualiza dia/horario/nome que vierem junto na mesma mensagem.
+      session.data.day = extractDay(text) || session.data.day;
+      session.data.time = extractTime(text) || session.data.time;
+      session.data.name = extractName(text) || session.data.name;
       if (!svc) return pick([
         'Qual serviço você quer? Corte (R$ 60), barba (R$ 60), combo cabelo e barba (R$ 95), sobrancelhas (R$ 30) ou selagem (R$ 150).',
         'Me diz o serviço: corte R$ 60, barba R$ 60, combo R$ 95, sobrancelhas R$ 30 ou selagem R$ 150.',
       ]);
       session.data.service = svc.label;
-      session.state = 'booking_day';
-      saveSession(sender, session);
-      return pick([`Beleza, ${svc.label.toLowerCase()}. Pra qual dia?`, `${svc.label}, anotado. Qual dia fica bom pra você?`]);
+      return advanceBooking(sender, session, client);
     }
     if (session.state === 'booking_day') {
       const day = extractDay(text);
       if (!day) return 'Não entendi o dia. Pode ser hoje, amanhã, ou um dia da semana (ex: quinta).';
       session.data.day = day;
-      session.state = 'booking_time';
-      saveSession(sender, session);
-      const dayLabel = day.charAt(0).toUpperCase() + day.slice(1);
-      return pick([`${dayLabel}, certo. Qual horário você prefere?`, `${dayLabel} anotado. Qual horário fica bom?`]);
+      session.data.time = extractTime(text) || session.data.time;
+      session.data.name = extractName(text) || session.data.name;
+      return advanceBooking(sender, session, client);
     }
     if (session.state === 'booking_time') {
       const time = extractTime(text);
       if (!time) return 'Não entendi o horário. Me diz assim, por exemplo: 10h ou 14:30.';
       session.data.time = time;
-      if (nome) {
-        // Cliente conhecido: não pede o nome de novo.
-        return finishBooking(sender, session.data, client.name);
-      }
-      session.state = 'booking_name';
-      saveSession(sender, session);
-      return 'Só falta seu nome pra eu registrar. Como você se chama?';
+      session.data.name = extractName(text) || session.data.name;
+      return advanceBooking(sender, session, client);
     }
     if (session.state === 'booking_name') {
       return finishBooking(sender, session.data, text.trim());
@@ -472,6 +550,12 @@ async function handleMessage(sender, text) {
     }
   }
 
+  if (intent === 'clarify') {
+    return pick([
+      'Entendi sim! Só me confirma o serviço que você quer — corte, barba, combo, sobrancelhas ou selagem — e o dia e horário, que eu já deixo agendado.',
+      'Ouvi sim, meu rei. Me diz o serviço e quando você quer vir, que eu registro na hora.',
+    ]);
+  }
   if (intent === 'greeting') {
     if (nome) {
       const usual = client.lastService ? ` Vai de ${client.lastService.toLowerCase()} de novo?` : '';
@@ -489,20 +573,15 @@ async function handleMessage(sender, text) {
     const svc = extractService(text);
     const day = extractDay(text);
     const time = extractTime(text);
-    if (svc && day && time) {
-      if (nome) {
-        return finishBooking(sender, { service: svc.label, day, time }, client.name);
-      }
-      session.data = { service: svc.label, day, time };
-      session.state = 'booking_name';
-      saveSession(sender, session);
-      return `Anotado: ${svc.label.toLowerCase()}, ${day} às ${time}. Só falta seu nome pra registrar.`;
-    }
-    if (svc) {
-      session.data = { service: svc.label };
-      session.state = 'booking_day';
-      saveSession(sender, session);
-      return pick([`Beleza, ${svc.label.toLowerCase()}. Pra qual dia?`, `${svc.label}, certo. Qual dia fica bom?`]);
+    const saidName = extractName(text);
+    if (svc || day || time) {
+      session.data = {
+        ...(svc ? { service: svc.label } : {}),
+        ...(day ? { day } : {}),
+        ...(time ? { time } : {}),
+        ...(saidName ? { name: saidName } : {}),
+      };
+      return advanceBooking(sender, session, client);
     }
     if (client?.lastService) {
       const usual = knowledge.services.find((s) => s.label === client.lastService);
@@ -566,7 +645,12 @@ async function handleMessage(sender, text) {
   // --- fallback: tenta o LLM (se configurado), senão a resposta padrão ---
   const llmReply = await maybeLLM(text, client);
   if (llmReply) return llmReply;
-  return knowledge.fallback;
+  // Nao entendeu: confirma curto em vez de responder errado ou
+  // empurrar pro Rodrigo de primeira (audio transcrito imperfeito).
+  return pick([
+    'Oxe, não peguei bem. Você quer agendar um horário, saber um preço ou falar do Club Justini?',
+    'Me ajuda aí: é pra agendar, saber preço ou conhecer o Club? Me diz que eu desenrolo.',
+  ]);
 }
 
-module.exports = { handleMessage, detectIntent, extractService, extractDay, extractTime, extractClubPlan, knowledge, getSession, saveSession, resetSession, equivalentCurrentPlan, expiredRenewalText, _setClubChecker, suppressConfirmationNotice };
+module.exports = { handleMessage, detectIntent, extractService, extractDay, extractTime, extractClubPlan, extractName, knowledge, getSession, saveSession, resetSession, equivalentCurrentPlan, expiredRenewalText, _setClubChecker, suppressConfirmationNotice };

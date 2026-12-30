@@ -44,10 +44,15 @@ function readBody(req, maxBytes = 1024 * 1024) {
 // de contexto da barbearia pra não confundir termos locais. Sem chave,
 // retorna null e o agente pede o texto ao cliente. Áudio vem em OGG/Opus.
 const TRANSCRIBE_PROMPT =
-  'Conversa de WhatsApp com a Barbearia Sr. Justini, na Praia do Poço, Cabedelo, Paraíba. ' +
-  'Cliente nordestino falando de corte de cabelo, barba, combo, sobrancelha, selagem, ' +
-  'Club Justini, agendamento, horário, preço, Pix. Expressões locais: oxe, visse, ' +
-  'meu rei, patrão, massa, arretado, desenrolar, dar um trato, aparar, degradê, navalhado.';
+  'Áudio de WhatsApp de cliente nordestino para a Barbearia Sr. Justini, Praia do Poço, Cabedelo, Paraíba. ' +
+  'Barbeiros: Rodrigo e Tarcísio. Serviços: corte de cabelo, barba, combo cabelo e barba, sobrancelhas, ' +
+  'selagem, degradê, navalhado, pezinho, dar um trato, aparar, baixar o cabelo, cabelo na régua. ' +
+  'Club Justini, assinatura, créditos, agendar, remarcar, cancelar, encaixe, horário, vaga. ' +
+  'Dias e horas falados: hoje, amanhã, terça, quarta, quinta, sexta, sábado, meio-dia, ' +
+  'nove da manhã, duas da tarde, quatro da tarde, dezesseis horas. Preços: sessenta, noventa e cinco, ' +
+  'cento e sessenta e cinco, duzentos e nove reais, Pix, cartão. Café espresso, cappuccino, coado. ' +
+  'Expressões locais: oxe, oxente, visse, meu rei, patrão, meu brother, massa, arretado, desenrolar, ' +
+  'entendesse, tu entendesse o que eu falei, veja aí, por favor.';
 
 async function transcribeAudio(mediaId) {
   const key = process.env.TRANSCRIBE_API_KEY || process.env.OPENAI_API_KEY;
