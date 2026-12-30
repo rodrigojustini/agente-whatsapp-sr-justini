@@ -264,3 +264,47 @@ module.exports.recordAgentMessage = recordAgentMessage;
 module.exports.conversationPaused = conversationPaused;
 module.exports.verifyOwnerToken = verifyOwnerToken;
 module.exports.panelEnabled = () => Boolean(PANEL_SECRET);
+
+// ---------- Travas + comprovante Pix (2026-12-30) ----------
+async function pauseConversation(whatsapp, reason) {
+  if (!PANEL_SECRET) return false;
+  try {
+    const res = await rpc('agent_pause_conversation', {
+      p_secret: PANEL_SECRET, p_whatsapp: whatsapp, p_reason: reason,
+    });
+    return res.ok;
+  } catch (_) { return false; }
+}
+
+async function pixContext(whatsapp) {
+  if (!PANEL_SECRET || !agendaRealEnabled()) return null;
+  try {
+    const res = await rpc('agent_pix_context', {
+      p_secret: PANEL_SECRET, p_whatsapp: whatsapp,
+    });
+    return res.ok ? res.data : null;
+  } catch (_) { return null; }
+}
+
+async function confirmPixAppointment(appointmentId, whatsapp, amount) {
+  if (!PANEL_SECRET) return { ok: false, error: 'painel desligado' };
+  const res = await rpc('agent_confirm_pix_appointment', {
+    p_secret: PANEL_SECRET, p_appointment_id: appointmentId,
+    p_whatsapp: whatsapp, p_amount: amount,
+  }, { retry: false });
+  return res.ok ? res.data : { ok: false, error: 'banco recusou' };
+}
+
+async function confirmPixClub(subscriberId, whatsapp, amount) {
+  if (!PANEL_SECRET) return { ok: false, error: 'painel desligado' };
+  const res = await rpc('agent_confirm_pix_club', {
+    p_secret: PANEL_SECRET, p_subscriber_id: subscriberId,
+    p_whatsapp: whatsapp, p_amount: amount,
+  }, { retry: false });
+  return res.ok ? res.data : { ok: false, error: 'banco recusou' };
+}
+
+module.exports.pauseConversation = pauseConversation;
+module.exports.pixContext = pixContext;
+module.exports.confirmPixAppointment = confirmPixAppointment;
+module.exports.confirmPixClub = confirmPixClub;

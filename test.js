@@ -32,7 +32,7 @@ async function sendMsg(from, text) {
 
 async function run() {
   // Limpa os dados de testes anteriores.
-  for (const f of ['sessions.json', 'bookings.json', 'club-leads.json', 'outbox.json', 'clients.json', 'status-notifications.json']) {
+  for (const f of ['sessions.json', 'bookings.json', 'club-leads.json', 'outbox.json', 'clients.json', 'status-notifications.json', 'guard.json', 'pix-attempts.json']) {
     try { fs.unlinkSync(path.join(store.DATA_DIR, f)); } catch (_) {}
   }
 
@@ -263,6 +263,42 @@ async function run() {
   check('servico+4 da tarde+nome fecha agendamento hoje 16:00', /16:00/.test(a6), `resposta: ${a6}`);
   const a7 = await sendMsg('5583999990025', 'oxe meu rei, quanto é a sombrancelha?');
   check('variante transcricao sombrancelha = R$ 30', a7.includes('R$ 30'), `resposta: ${a7}`);
+
+  // Travas + comprovante Pix (2026-12-30)
+  const guard = require('./guard');
+  const pix = require('./pix');
+  check('trava grupo: @g.us detectado', guard.isGroupMessage({}, { from: '120363@g.us', type: 'text' }));
+  check('trava grupo: group_id detectado', guard.isGroupMessage({}, { from: '5583', group_id: '123', type: 'audio' }));
+  check('trava grupo: participant detectado', guard.isGroupMessage({}, { from: '5583', participant: '55831', type: 'image' }));
+  check('trava grupo: individual nao e grupo', !guard.isGroupMessage({}, { from: '5583999990001', type: 'text' }));
+  check('trava bot: menu automatico detectado', guard.botTextSignal('Mensagem automática: digite 1 para agendar, 2 para preços'));
+  check('trava bot: assistente virtual detectado', guard.botTextSignal('Olá, sou um assistente virtual. Escolha uma opção'));
+  check('trava bot: cliente humano nao dispara', !guard.botTextSignal('oxe meu rei, tem horário amanhã?'));
+  const burstFrom = '5583999990099';
+  let burstBot = false;
+  for (let i = 0; i < 10; i++) burstBot = guard.assessBot(burstFrom, 'oi ' + i, 1000000 + i * 100).bot;
+  check('trava bot: rajada 10 em 10s dispara', burstBot);
+  const humanFrom = '5583999990098';
+  const humanOk = !guard.assessBot(humanFrom, 'oi', 2000000).bot
+    && !guard.assessBot(humanFrom, 'quero cortar amanhã', 2005000).bot;
+  check('trava bot: humano 2 mensagens nao dispara', humanOk);
+
+  const hoje = new Date(Date.now() - 3 * 3600000);
+  const dd = String(hoje.getUTCDate()).padStart(2, '0');
+  const mm = String(hoje.getUTCMonth() + 1).padStart(2, '0');
+  const receiptText = `Comprovante Pix Valor R$ 95,00 Data ${dd}/${mm}/${hoje.getUTCFullYear()} 10:30 `
+    + 'Destinatário Barbearia Sr Justini Chave srjustinibarbearia2020@gmail.com Pagador Carlos Silva';
+  const receipt = pix.parseReceiptText(receiptText);
+  check('pix: parse valor/chave/data', receipt.amount === 95 && receipt.key === pix.PIX_KEY && !!receipt.date,
+    JSON.stringify(receipt));
+  check('pix: comprovante batendo confirma', pix.matchReceipt(receipt, { amount: 95 }).ok);
+  check('pix: valor errado nao confirma', !pix.matchReceipt(receipt, { amount: 60 }).ok);
+  const wrongKey = { ...receipt, key: 'outra@chave.com', recipient: 'Outra Loja' };
+  check('pix: chave errada nao confirma', !pix.matchReceipt(wrongKey, { amount: 95 }).ok);
+  const old = { ...receipt, date: '2020-01-01T10:00:00-03:00' };
+  check('pix: comprovante antigo nao confirma', !pix.matchReceipt(old, { amount: 95 }).ok);
+  check('pix: ilegivel nao confirma', !pix.matchReceipt({ amount: null }, { amount: 95 }).ok);
+
 
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();

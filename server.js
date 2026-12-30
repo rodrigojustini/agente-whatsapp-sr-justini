@@ -9,6 +9,8 @@ const { handleMessage, saveSession } = require('./brain');
 const store = require('./store');
 const agenda = require('./agenda');
 const { fetchWithRetry } = require('./net');
+const guard = require('./guard');
+const pix = require('./pix');
 
 const PORT = process.env.PORT || 3000;
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || '';
@@ -174,6 +176,86 @@ function metaErrorText(data) {
   }
   if (err.code === 131030) return 'Número fora da lista de teste da Meta (modo teste).';
   return err.message || 'a Meta recusou o envio';
+}
+
+
+// Baixa mídia da Meta (imagem/documento/áudio) com o token.
+async function downloadMedia(mediaId) {
+  const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${mediaId}`, {
+    headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` },
+  });
+  if (!metaRes.ok) return null;
+  const meta = await metaRes.json();
+  if (!meta.url) return null;
+  const res = await fetch(meta.url, { headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
+  if (!res.ok) return null;
+  return { buf: Buffer.from(await res.arrayBuffer()), mimeType: meta.mime_type || '' };
+}
+
+// Comprovante Pix: lê, confere e só confirma batendo tudo.
+// Retorna a resposta pro cliente (ou null se pausou pro Rodrigo).
+async function handlePixReceipt(from, msg) {
+  const media = msg.image || msg.document;
+  const isPdf = (media?.mime_type || '').includes('pdf')
+    || (media?.filename || '').toLowerCase().endsWith('.pdf');
+  let receipt = null;
+  if (!isPdf && media?.id) {
+    const dl = await downloadMedia(media.id);
+    if (dl) receipt = await pix.readReceiptImage(dl.buf, dl.mimeType);
+  }
+  const ctx = await agenda.pixContext(from);
+  const appt = ctx?.appointment;
+  const sub = ctx?.subscriber;
+  // Pagamento já registrado pelo app: confirma sozinho, sem comprovante.
+  if (appt && appt.pix_informed) {
+    return 'Vi aqui que seu pagamento já tá registrado ✅ Seu horário tá confirmado. Te esperamos na Barbearia Sr. Justini!';
+  }
+  const expected = appt
+    ? { amount: Number(appt.price), kind: 'appointment' }
+    : (sub && !sub.paid_recently ? { amount: Number(sub.fee), kind: 'club' } : null);
+  const attempts = store.load('pix-attempts.json', {});
+  const fail = async (msgText) => {
+    attempts[from] = (attempts[from] || 0) + 1;
+    store.save('pix-attempts.json', attempts);
+    if (attempts[from] >= 2) {
+      await agenda.pauseConversation(from,
+        'comprovante Pix não conferiu 2x — Rodrigo conferir pessoalmente');
+      return 'Recebi, mas não consegui conferir o comprovante por aqui. Já avisei o Rodrigo pra ele confirmar pessoalmente, tá? Não precisa mandar de novo.';
+    }
+    return msgText;
+  };
+  if (!expected) {
+    return fail('Recebi o arquivo, mas não achei pagamento pendente nesse número. Se for comprovante do Club ou de um horário, me diz o serviço/plano que eu confiro. Se preferir, o Rodrigo confirma pessoalmente.');
+  }
+  if (isPdf) {
+    return fail('Recebi o PDF, mas por aqui eu leio melhor a foto/print do comprovante. Pode mandar a imagem? Assim confirmo na hora.');
+  }
+  if (!receipt) {
+    return fail('Recebi a imagem, mas não consegui ler o comprovante. Pode mandar de novo, bem nítido, mostrando valor, data e pra quem foi o Pix?');
+  }
+  const match = pix.matchReceipt(receipt, expected);
+  if (!match.ok) {
+    console.log(`[pix] não bateu ${from}: ${match.reasons.join('; ')}`);
+    return fail(`Conferi aqui e não bateu: ${match.reasons[0]}. Confere se o Pix foi pra chave ${pix.PIX_KEY} no valor de R$ ${expected.amount.toFixed(2).replace('.', ',')} e me manda o comprovante de novo, por favor.`);
+  }
+  const result = expected.kind === 'appointment'
+    ? await agenda.confirmPixAppointment(appt.id, from, receipt.amount)
+    : await agenda.confirmPixClub(sub.id, from, receipt.amount);
+  if (!result?.ok) {
+    await agenda.pauseConversation(from,
+      `comprovante bateu na leitura mas o banco recusou (${result?.error || 'erro'}) — Rodrigo conferir`);
+    return 'Recebi e conferi o comprovante, mas tive um problema pra registrar aqui. Já avisei o Rodrigo pra confirmar pessoalmente, tá?';
+  }
+  attempts[from] = 0;
+  store.save('pix-attempts.json', attempts);
+  if (expected.kind === 'appointment') {
+    const when = new Date(appt.starts_at).toLocaleString('pt-BR', {
+      timeZone: 'America/Fortaleza', day: '2-digit', month: '2-digit',
+      hour: '2-digit', minute: '2-digit',
+    }).replace(', ', ' às ');
+    return `Pagamento conferido ✅ Pix de R$ ${receipt.amount.toFixed(2).replace('.', ',')} recebido. Seu horário de ${(appt.service_name || 'atendimento').toLowerCase()}, ${when}, tá confirmado. Te esperamos!`;
+  }
+  return `Pagamento conferido ✅ Pix de R$ ${receipt.amount.toFixed(2).replace('.', ',')} recebido e sua assinatura do Club Justini tá em dia. Bora agendar seu próximo horário?`;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -344,6 +426,27 @@ const server = http.createServer(async (req, res) => {
           const contactName = value.contacts?.[0]?.profile?.name || null;
           for (const msg of value.messages || []) {
             const from = msg.from;
+            // TRAVA 1: grupo — nunca responde, nem baixa mídia/áudio.
+            if (guard.isGroupMessage(value, msg)) {
+              console.log(`[trava] mensagem de grupo ignorada (${msg.type || '?'})`);
+              continue;
+            }
+            // TRAVA 2: outro robô — texto padrão/rajada/repetição pausa
+            // a conversa e avisa no painel. Áudio/arquivo de bot nem é
+            // baixado: a rajada é avaliada antes de processar a mídia.
+            const botCheck = guard.assessBot(
+              from, msg.type === 'text' ? (msg.text?.body || '') : '');
+            if (botCheck.bot) {
+              console.log(`[trava] bot detectado em ${from}: ${botCheck.reason}`);
+              await agenda.recordAgentMessage({
+                whatsapp: from, contactName, direction: 'in', sender: 'cliente',
+                msgType: 'other', body: `[mensagem de possível robô: ${botCheck.reason}]`,
+                waMessageId: msg.id,
+              }).catch(() => null);
+              await agenda.pauseConversation(from,
+                `possível outro robô/agente de IA (${botCheck.reason}) — agente pausado, Rodrigo assumir`);
+              continue;
+            }
             let text = null;
             let msgType = 'text';
             if (msg.type === 'text' && msg.text?.body) {
@@ -363,9 +466,28 @@ const server = http.createServer(async (req, res) => {
                 continue;
               }
               console.log(`[audio] ${from}: "${text}"`);
+            } else if ((msg.type === 'image' && msg.image?.id)
+              || (msg.type === 'document' && msg.document?.id)) {
+              // Foto/documento de cliente humano individual: trata como
+              // possível comprovante Pix (lê, confere, confirma batendo).
+              const pausedPix = await agenda.recordAgentMessage({
+                whatsapp: from, contactName, direction: 'in', sender: 'cliente',
+                msgType: 'other',
+                body: `[${msg.type === 'image' ? 'imagem' : 'documento'} recebida — conferindo se é comprovante Pix]`,
+                waMessageId: msg.id,
+              }).catch(() => null);
+              if (pausedPix === true) continue;
+              try {
+                const reply = await handlePixReceipt(from, msg);
+                if (reply) await sendWhatsApp(from, reply);
+              } catch (e) {
+                console.error('[pix] erro:', e);
+                await agenda.pauseConversation(from,
+                  'erro ao conferir comprovante Pix — Rodrigo conferir').catch(() => null);
+              }
+              continue;
             } else {
-              // Foto/documento/etc.: registra no painel pro Rodrigo ver
-              // que chegou algo, mas o agente não responde esse tipo.
+              // Outro tipo: registra no painel, agente não responde.
               await agenda.recordAgentMessage({
                 whatsapp: from, contactName, direction: 'in', sender: 'cliente',
                 msgType: 'other', body: `[${msg.type || 'mensagem'} recebida]`,
