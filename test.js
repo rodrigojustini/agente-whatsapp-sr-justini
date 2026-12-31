@@ -300,6 +300,41 @@ async function run() {
   check('pix: ilegivel nao confirma', !pix.matchReceipt({ amount: null }, { amount: 95 }).ok);
 
 
+  // Regressão 2026-12-31: payload realista da Meta (texto simples de
+  // cliente) tem que responder; reentrega do mesmo wamid, não duplica.
+  const metaPayload = {
+    object: 'whatsapp_business_account',
+    entry: [{
+      id: '1206000218698136',
+      changes: [{
+        field: 'messages',
+        value: {
+          messaging_product: 'whatsapp',
+          metadata: { display_phone_number: '15556490159', phone_number_id: '1575947045598011' },
+          contacts: [{ profile: { name: 'Rodrigo justini' }, wa_id: '5583999990077' }],
+          messages: [{
+            from: '5583999990077', id: 'wamid.REGRESSAO-31-12',
+            timestamp: '1798712640', type: 'text',
+            text: { body: 'Funcionando até que horas hoje' },
+          }],
+        },
+      }],
+    }],
+  };
+  const beforeOut = store.load('outbox.json', []).length;
+  for (let i = 0; i < 2; i++) {
+    const res = await fetch(`${BASE}/webhook`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(metaPayload),
+    });
+    check(`webhook real Meta: 200 (entrega ${i + 1})`, res.status === 200);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  const newOut = store.load('outbox.json', []).slice(beforeOut);
+  check('webhook real Meta: respondeu horario 1x so (dedupe wamid)',
+    newOut.length === 1 && /9h às 18h/.test(newOut[0]?.body || ''),
+    `saidas: ${JSON.stringify(newOut)}`);
+
   console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
   server.close();
   process.exit(failed ? 1 : 0);

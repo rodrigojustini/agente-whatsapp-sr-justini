@@ -258,6 +258,21 @@ async function handlePixReceipt(from, msg) {
   return `Pagamento conferido ✅ Pix de R$ ${receipt.amount.toFixed(2).replace('.', ',')} recebido e sua assinatura do Club Justini tá em dia. Bora agendar seu próximo horário?`;
 }
 
+// Dedupe de webhook: a Meta reentrega o mesmo evento (mesmo wamid)
+// quando a primeira entrega falha/timeout — sem isso o cliente
+// receberia a resposta duplicada quando o retry finalmente chega.
+const seenWebhookIds = new Map();
+function alreadySeen(id) {
+  if (!id) return false;
+  const now = Date.now();
+  for (const [k, at] of seenWebhookIds) {
+    if (now - at > 7 * 24 * 3600 * 1000) seenWebhookIds.delete(k);
+  }
+  if (seenWebhookIds.has(id)) return true;
+  seenWebhookIds.set(id, now);
+  return false;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
@@ -426,6 +441,11 @@ const server = http.createServer(async (req, res) => {
           const contactName = value.contacts?.[0]?.profile?.name || null;
           for (const msg of value.messages || []) {
             const from = msg.from;
+            console.log(`[webhook] ${new Date().toISOString()} msg ${msg.id || '?'} de ${from} tipo ${msg.type || '?'}`);
+            if (alreadySeen(msg.id)) {
+              console.log(`[webhook] reentrega ignorada: ${msg.id}`);
+              continue;
+            }
             // TRAVA 1: grupo — nunca responde, nem baixa mídia/áudio.
             if (guard.isGroupMessage(value, msg)) {
               console.log(`[trava] mensagem de grupo ignorada (${msg.type || '?'})`);
@@ -531,9 +551,29 @@ const server = http.createServer(async (req, res) => {
   res.end('nao encontrado');
 });
 
+// Keep-alive (causa do silêncio de 2026-12-31 10:04): o Render free
+// desliga o serviço após 15 min sem tráfego e leva ~1 min pra acordar;
+// a Meta desiste do webhook bem antes disso e a primeira mensagem do
+// dia se perde. Ping na própria URL pública a cada 10 min, só em
+// horário de atendimento (07h–22h Fortaleza), mantém acordado sem
+// queimar as 750h grátis do mês (~450h/mês no máximo).
+function startKeepAlive() {
+  const base = (process.env.RENDER_EXTERNAL_URL || process.env.KEEPALIVE_URL || '').replace(/\/$/, '');
+  if (!base || process.env.KEEPALIVE === '0') return;
+  const tick = () => {
+    const hour = new Date(Date.now() - 3 * 3600 * 1000).getUTCHours();
+    if (hour >= 7 && hour < 22) {
+      fetch(`${base}/`).catch(() => {});
+    }
+  };
+  setInterval(tick, 10 * 60 * 1000).unref();
+  console.log(`[keepalive] ping a cada 10min em ${base} (07h-22h Fortaleza)`);
+}
+
 if (require.main === module) {
   server.listen(PORT, () => {
     console.log(`Agente Sr. Justini ouvindo na porta ${PORT} (${WHATSAPP_TOKEN && PHONE_NUMBER_ID ? 'AO VIVO (Meta)' : 'dry-run — sem token'}) token=${WHATSAPP_TOKEN.length} chars phone_id=${PHONE_NUMBER_ID.length} chars`);
+    startKeepAlive();
   });
 }
 
